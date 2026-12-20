@@ -1,0 +1,51 @@
+name: iOS build & tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 16
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
+      - name: Pick an iPhone simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r,l in sorted(d.items(), reverse=True) if 'iOS' in r for x in l if x['name'].startswith('iPhone')))")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+      - name: Build and test the app
+        run: |
+          xcodebuild test \
+            -project MemeSniper.xcodeproj -scheme MemeSniper \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO -quiet
+      - name: Core package tests
+        run: swift test
+
+  ipa:
+    # Unsigned .ipa for sideloading (Sideloadly / AltStore re-sign it with your Apple ID).
+    needs: build
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 16
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
+      - name: Build for device (unsigned)
+        run: |
+          xcodebuild build \
+            -project MemeSniper.xcodeproj -scheme MemeSniper -configuration Release \
+            -destination "generic/platform=iOS" -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet
+      - name: Package .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/MemeSniper.app Payload/
+          zip -qry MemeSniper-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MemeSniper-unsigned-ipa
+          path: MemeSniper-unsigned.ipa

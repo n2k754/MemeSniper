@@ -1,0 +1,89 @@
+# MEME SNIPER
+
+Application iOS native (SwiftUI, SwiftData, Swift Charts, async/await) de sniping de memecoins Solana.
+
+- **Mode Paper (par défaut)** : simulateur de trading complet avec solde virtuel, frais, slippage, PNL réalisé et latent, historique, réinitialisation.
+- **Mode Live (désactivé par défaut)** : import d'un wallet Solana et exécution d'ordres **avec de l'argent réel** via Jupiter, protégés par Face ID et des plafonds de dépense.
+
+> ⚠️ Le mode Live signe et envoie de vraies transactions sur le mainnet Solana. Les memecoins sont extrêmement risqués (rug pulls, liquidité nulle, honeypots). N'utilisez qu'un wallet dédié contenant un montant que vous acceptez de perdre en totalité. Ce logiciel est fourni sans garantie.
+
+## Ouvrir et compiler
+
+Prérequis : un Mac avec **Xcode 16 ou plus récent**, iOS 17+ (iPhone uniquement).
+
+```bash
+open MemeSniper.xcodeproj        # schéma « MemeSniper », puis ⌘R sur un simulateur iPhone
+```
+
+Le projet Xcode est généré par `scripts/generate_xcodeproj.py` (Python 3, aucune dépendance). Après avoir ajouté ou supprimé des fichiers Swift :
+
+```bash
+python3 scripts/generate_xcodeproj.py
+```
+
+Alternative : `xcodegen generate` avec le `project.yml` fourni.
+
+Pour un appareil réel, choisissez votre équipe dans *Signing & Capabilities* (bundle ID : `com.memesniper.app`, à modifier si besoin).
+
+## Tests
+
+- **Dans Xcode** : ⌘U lance `MemeSniperTests` (y compris les tests SwiftData de `PersistenceControllerTests`).
+- **En ligne de commande (macOS ou Linux)** : le cœur indépendant de l'UI est aussi un package SwiftPM.
+
+```bash
+swift test          # 85 tests : moteur paper, stratégie, métriques, simulateur, DexScreener, crypto wallet, Jupiter/RPC, garde-fous live
+```
+
+Les tests crypto utilisent les vecteurs officiels : BIP-39 (TREZOR), SLIP-0010 Ed25519 (vecteur 1), RFC 8032, et le hash SHA-256 de la wordlist BIP-39 anglaise.
+
+## Architecture
+
+```
+MemeSniper/
+├── App/            MemeSniperApp, AppState (boucle d'1 s, cycle du bot, actions manuelles)
+├── Models/         Token, Trade, Position, Portfolio, TradingStrategy, RiskAssessment, AppSettings
+├── Services/       PaperTradingEngine, PositionLedger, StrategyEngine, MarketSimulator,
+│                   DexScreenerClient, MarketDataService, PortfolioService, SniperBotService,
+│                   WalletService, LiveTradingService, NotificationService, SettingsStore
+├── Wallet/         Base58, SolanaKeypair, Mnemonic (BIP-39 + SLIP-0010), SolanaTransaction,
+│                   SolanaRPCClient, JupiterClient, LiveTradeGuard, KeychainStore
+├── Persistence/    PersistenceController (SwiftData : comptes, positions, trades, par mode)
+├── Components/     Thème, cartes, graphiques, barre de navigation, contrôles
+├── Utilities/      Formatage des nombres, haptique
+└── Views/          Dashboard, Scanner, TokenDetail, Sniper, Positions, Settings, Wallet
+```
+
+- `StrategyEngine.evaluate(...)` est une fonction pure : elle reçoit les tokens et le registre de positions et renvoie des actions `enter` / `exit`. Le même moteur pilote le mode Paper et le mode Live.
+- `PaperTradingEngine` et `PositionLedger` font la comptabilité : achat au prix × (1 + slippage), vente au prix × (1 − slippage), frais fixes en SOL, coût de revient libéré au prorata de la quantité vendue.
+
+### Sources de données
+
+| Source | Contenu | Étiquette dans l'app |
+|---|---|---|
+| Simulateur (défaut) | Tokens inventés, prix générés par un modèle à régimes (pump, dump, rug pull) | `SIMULATED` |
+| DexScreener | Vraies paires Solana (API publique, rafraîchie toutes les 10 s) | `LIVE · DEXSCREENER` |
+
+Les données simulées ne sont jamais présentées comme réelles. Les adresses simulées commencent par `SIM`. Le caractère `I` n'existe pas en base58, donc ces adresses ne peuvent jamais être envoyées à un vrai swap.
+
+## Mode Live : fonctionnement et garde-fous
+
+1. **Import** (onglet SETTINGS → Wallet) : clé privée base58, tableau JSON (format `id.json` de Solana CLI) ou phrase mnémonique de 12 ou 24 mots (chemin `m/44'/501'/n'/0'`, même chemin que Phantom). L'adresse est affichée pour vérification avant l'enregistrement.
+2. **Stockage** : la clé est stockée uniquement dans le Keychain (`WhenUnlockedThisDeviceOnly` + `userPresence`). Elle n'est pas synchronisée sur iCloud, ne sort jamais de l'appareil et sa lecture exige Face ID ou le code.
+3. **Activation** : le mode Live reste désactivé tant que l'avertissement de risque n'a pas été accepté et que l'interrupteur n'a pas été activé. Les données de marché doivent provenir de DexScreener.
+4. **Chaque ordre manuel** affiche une feuille de confirmation avec la quote Jupiter (montant estimé, impact prix, slippage), puis demande Face ID avant de signer.
+5. **Bot en Live** : désactivé par défaut (`allowBotLiveTrading`). Une fois autorisé, le démarrage du bot ouvre une session de signature limitée (30 min par défaut) après Face ID. La session est verrouillée dès que l'app passe en arrière-plan. Le bot exécute au plus une action par cycle, avec 5 s minimum entre deux actions.
+6. **Vérifications avant chaque signature** (`LiveTradeGuard`) :
+   - un plafond par trade (0,1 SOL par défaut) et un plafond journalier (0,5 SOL par défaut) ;
+   - une réserve de 0,01 SOL conservée pour les frais ;
+   - un impact prix maximal de 5 % et un slippage de 300 bps ;
+   - les tokens simulés sont refusés et les adresses de mint invalides sont rejetées ;
+   - si la quote a plus de 20 s, elle est redemandée.
+7. **Transaction** : la transaction non signée renvoyée par Jupiter est décodée et l'app vérifie que le payeur des frais est bien votre wallet avant de signer. Elle est envoyée via votre RPC (configurable), puis l'app attend la confirmation. Le trade est enregistré à partir des **variations de solde mesurées**, et non de la quote.
+8. Le registre Live est séparé du registre Paper. La réinitialisation Paper ne touche jamais au Live.
+
+### Limites connues
+
+- Le RPC public `api.mainnet-beta.solana.com` est fortement limité en débit. Utilisez un RPC privé (Helius, Triton, QuickNode…) dans les réglages.
+- Il n'y a pas de protection MEV (Jito) ni de frais de priorité dynamiques au-delà du plafond `maxPriorityFeeLamports`.
+- Les tokens Token-2022 avec frais de transfert ou hooks peuvent produire des montants reçus différents de la quote. Le registre utilise les montants réellement mesurés.
+- **App Store** : Apple encadre strictement les apps qui manipulent des cryptomonnaies (règle 3.1.5) et le trading à effet de levier ou non régulé. Une distribution publique nécessiterait probablement une entité légale et une revue juridique. En usage personnel (TestFlight ou build Xcode), cette contrainte ne s'applique pas.
