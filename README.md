@@ -1,5 +1,40 @@
 # MEME SNIPER
 
+Scanner et bot sniper de memecoins Solana, en deux versions :
+
+- **Web app pour iPhone** (`web/`) : s'installe depuis Safari sur l'écran d'accueil, sans Mac ni App Store. Elle est publiée automatiquement sur GitHub Pages.
+- **App iOS native** (`MemeSniper/`) : SwiftUI, elle doit être compilée avec Xcode.
+
+## Web app (iPhone, sans Mac)
+
+**Installer :** ouvrez l'adresse GitHub Pages du dépôt dans **Safari**, touchez **Partager → Sur l'écran d'accueil**. L'app s'ouvre ensuite en plein écran depuis son icône.
+
+Fonctionnalités : 5 onglets (HOME, SCANNER, SNIPER, POSITIONS, SETTINGS), marché simulé ou données live DexScreener, paper trading complet, bot sniper configurable, et trading réel optionnel via Jupiter.
+
+**Trading réel dans la web app :**
+- **Import :** clé base58, `id.json` ou phrase de 12/24 mots (chemin Phantom `m/44'/501'/n'/0'`).
+- **Stockage :** la clé est chiffrée sur l'appareil (PBKDF2-SHA256 600 000 tours, puis AES-256-GCM) avec un mot de passe choisi par l'utilisateur. Elle n'est jamais envoyée à un serveur.
+- **Déverrouillage :** le mot de passe déverrouille le wallet pour une durée limitée (30 min par défaut).
+- **Garde-fous :** les mêmes que l'app iOS. Plafond par trade et plafond journalier, réserve de frais, impact prix maximal, tokens simulés refusés. L'app vérifie aussi que c'est bien votre wallet qui paie la transaction, puis enregistre le trade à partir des soldes mesurés. Le bot n'agit en réel qu'avec une autorisation séparée.
+- **Limites par rapport à l'app native :** pas de Face ID ni de Keychain, la sécurité repose sur le mot de passe. Sur iPhone, le bot ne tourne que lorsque l'app est ouverte à l'écran.
+
+**Développement :**
+
+```bash
+cd web
+npm install
+npm run dev        # serveur local
+npm test           # 51 tests unitaires (comptabilité, stratégie, crypto : vecteurs BIP-39, SLIP-0010, RFC 8032)
+npm run build      # build de production dans web/dist
+node e2e/smoke.cjs http://localhost:4173/ screenshots   # parcours complet sur iPhone émulé (après `npx vite preview`)
+node e2e/live.cjs  http://localhost:4173/ screenshots   # trading réel de bout en bout contre Jupiter/RPC simulés
+```
+
+---
+
+## App iOS native (Xcode)
+
+
 Application iOS native (SwiftUI, SwiftData, Swift Charts, async/await) de sniping de memecoins Solana.
 
 - **Mode Paper (par défaut)** : simulateur de trading complet avec solde virtuel, frais, slippage, PNL réalisé et latent, historique, réinitialisation.

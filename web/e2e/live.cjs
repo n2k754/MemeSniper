@@ -1,0 +1,183 @@
+// Live-trading pipeline test in a real browser, with DexScreener, Jupiter and the Solana RPC mocked.
+// Checks: wallet import → enable live → quote → confirmation → unlock → signature → send → confirm → ledger,
+// and that the transaction the app sends carries a valid Ed25519 signature from the imported wallet.
+// Usage: node e2e/live.cjs [baseURL] [screenshotDir]
+const { chromium, devices } = require('playwright');
+const fs = require('fs');
+
+const BASE = process.argv[2] || 'http://localhost:4173/';
+const OUT = process.argv[3] || 'screenshots';
+const SEED = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+const TEST_KEY = '[' + [...SEED].join(',') + ']';
+const WSOL = 'So11111111111111111111111111111111111111112';
+const MINT = '7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr';
+const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type, x-api-key', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' };
+
+(async () => {
+  const { ed25519 } = await import('@noble/curves/ed25519.js');
+  const { base58, base64 } = await import('@scure/base');
+  const owner = ed25519.getPublicKey(SEED);
+  const ownerAddr = base58.encode(owner);
+
+  const chain = { lamports: 1_000_000_000n, units: 0n, sent: [] };
+  const unsignedTx = () => {
+    const b = [1, ...new Array(64).fill(0), 0x80, 1, 0, 1, 2, ...owner, ...new Array(32).fill(9), ...new Array(32).fill(5), 0, 0];
+    return base64.encode(Uint8Array.from(b));
+  };
+  let lastQuote;
+
+  fs.mkdirSync(OUT, { recursive: true });
+  const browser = await chromium.launch();
+  const ctx = await browser.newContext({ ...devices['iPhone 14 Pro'], deviceScaleFactor: 2 });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const step = (n) => console.log('✓', n);
+  const json = (route, body) => route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+  await page.route((u) => u.hostname === 'api.dexscreener.com', (route) => {
+    const url = route.request().url();
+    if (url.includes('token-profiles')) return json(route, [{ chainId: 'solana', tokenAddress: MINT }]);
+    const pair = (base, quote, priceUsd, priceNative, liq) => ({
+      chainId: 'solana', dexId: 'raydium', pairAddress: 'PAIR' + base.slice(0, 4), baseToken: { address: base, name: base === WSOL ? 'Wrapped SOL' : 'Test Coin', symbol: base === WSOL ? 'SOL' : 'TEST' },
+      quoteToken: { address: quote }, priceUsd, priceNative, liquidity: { usd: liq }, volume: { h24: 90_000, m5: 9_000 }, priceChange: { m5: 12, h1: 30, h24: 80 },
+      txns: { m5: { buys: 50, sells: 20 }, h24: { buys: 900, sells: 500 } }, marketCap: 400_000, pairCreatedAt: Date.now() - 20 * 60_000,
+    });
+    if (url.includes(WSOL)) return json(route, [pair(WSOL, 'USDC', '200', '200', 5e7)]);
+    return json(route, [pair(MINT, WSOL, '0.0002', '0.000001', 60_000)]);
+  });
+
+  await page.route((u) => u.hostname === 'lite-api.jup.ag', async (route) => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    const url = new URL(req.url());
+    if (url.pathname.endsWith('/quote')) {
+      const amount = BigInt(url.searchParams.get('amount'));
+      const buy = url.searchParams.get('inputMint') === WSOL;
+      const out = buy ? amount * 1_000_000n / 1_000n : amount / 1_000n; // 1e-6 SOL per token, 6 decimals
+      lastQuote = { inputMint: url.searchParams.get('inputMint'), outputMint: url.searchParams.get('outputMint'), inAmount: String(amount), outAmount: String(out),
+        otherAmountThreshold: String(out * 97n / 100n), swapMode: 'ExactIn', slippageBps: Number(url.searchParams.get('slippageBps')), priceImpactPct: '0.004', routePlan: [] };
+      return json(route, lastQuote);
+    }
+    const body = JSON.parse(req.postData());
+    if (body.userPublicKey !== ownerAddr) throw new Error('swap for wrong user');
+    return json(route, { swapTransaction: unsignedTx() });
+  });
+
+  await page.route((u) => u.hostname === 'api.mainnet-beta.solana.com', async (route) => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    const { method, params } = JSON.parse(req.postData());
+    switch (method) {
+      case 'getBalance': return json(route, { result: { value: Number(chain.lamports) } });
+      case 'getTokenAccountsByOwner':
+        return json(route, { result: { value: params[1].programId.startsWith('Tokenkeg') && chain.units > 0n
+          ? [{ account: { data: { parsed: { info: { mint: MINT, tokenAmount: { amount: String(chain.units), decimals: 6 } } } } } }] : [] } });
+      case 'getTokenSupply': return json(route, { result: { value: { decimals: 6 } } });
+      case 'sendTransaction': {
+        const tx = base64.decode(params[0]);
+        const sig = tx.slice(1, 65);
+        const message = tx.slice(65);
+        if (!ed25519.verify(sig, message, owner)) return json(route, { error: { code: -32003, message: 'signature verification failed' } });
+        chain.sent.push(params[0]);
+        const q = lastQuote;
+        if (q.inputMint === WSOL) { chain.lamports -= BigInt(q.inAmount) + 2_044_280n + 5_000n; chain.units += BigInt(q.outAmount); }
+        else { chain.units -= BigInt(q.inAmount); chain.lamports += BigInt(q.outAmount) - 5_000n; }
+        return json(route, { result: base58.encode(sig) });
+      }
+      case 'getSignatureStatuses': return json(route, { result: { value: [{ confirmationStatus: 'confirmed', err: null }] } });
+      default: return json(route, { error: { code: -32601, message: 'unexpected ' + method } });
+    }
+  });
+
+  await page.goto(BASE);
+  await page.waitForSelector('.nav');
+
+  // Import, enable live, switch to live data.
+  await page.getByRole('button', { name: 'SETTINGS' }).click();
+  await page.getByRole('button', { name: 'Importer un wallet' }).click();
+  await page.locator('textarea').fill(TEST_KEY);
+  await page.getByRole('button', { name: "Vérifier l'adresse" }).click();
+  await page.getByPlaceholder(/Mot de passe \(/).fill('test-password-123');
+  await page.getByPlaceholder('Confirmer le mot de passe').fill('test-password-123');
+  await page.getByRole('button', { name: /Chiffrer et enregistrer/ }).click();
+  await page.waitForSelector('text=VERROUILLÉ', { timeout: 20000 });
+  await page.getByRole('switch', { name: 'Trading réel' }).click();
+  for (const el of await page.locator('.sheet button.row').all()) await el.click();
+  await page.getByRole('button', { name: /activer le trading réel/ }).click();
+  await page.waitForSelector('text=1.0000 SOL');
+  await page.getByRole('button', { name: 'DexScreener live' }).click();
+  step('wallet imported, live trading enabled, balance 1 SOL read from RPC');
+
+  await page.getByRole('button', { name: 'SCANNER' }).click();
+  await page.waitForSelector('.token-row', { timeout: 20000 });
+  await page.locator('.token-row').first().click();
+  await page.waitForSelector('text=Test Coin');
+  await page.getByRole('button', { name: 'RÉEL' }).click();
+  await page.getByLabel('Montant en SOL').fill('0.5');
+  await page.getByRole('button', { name: /Obtenir une quote/ }).click();
+  await page.waitForSelector('text=/plafond par trade/');
+  step('guard: 0.5 SOL refused above the 0.1 SOL per-trade cap');
+
+  await page.getByLabel('Montant en SOL').fill('0.05');
+  await page.getByRole('button', { name: /Obtenir une quote/ }).click();
+  await page.waitForSelector('text=Transaction réelle et irréversible');
+  await page.screenshot({ path: `${OUT}/live-1-confirm.png` });
+  if (chain.sent.length) throw new Error('sent before confirmation');
+  await page.getByRole('button', { name: /Déverrouiller et acheter pour de vrai/ }).click();
+  await page.getByPlaceholder('Mot de passe du wallet').fill('test-password-123');
+  await page.getByRole('button', { name: 'Déverrouiller' }).last().click();
+  await page.waitForSelector('text=Transaction confirmée.', { timeout: 20000 });
+  await page.screenshot({ path: `${OUT}/live-2-confirmed.png` });
+  if (chain.sent.length !== 1) throw new Error('expected one sent transaction');
+  step('buy: confirmed only after explicit confirmation + password; signature verified by the mock RPC');
+
+  const ledger = JSON.parse(await page.evaluate(() => localStorage.getItem('ms.live')));
+  const buy = ledger.trades[0];
+  if (ledger.positions.length !== 1 || buy.side !== 'buy' || Math.abs(buy.quantity - 50_000) > 1e-6 || Math.abs(buy.grossSOL - 0.05) > 1e-12)
+    throw new Error('ledger wrong: ' + JSON.stringify(buy));
+  if (Math.abs(buy.feeSOL - 0.00204928) > 1e-9) throw new Error('fee should be measured from balances: ' + buy.feeSOL);
+  if (!buy.txSignature) throw new Error('no signature recorded');
+  step(`ledger: 50 000 TEST for 0.05 SOL, measured fees ${buy.feeSOL} SOL, tx ${buy.txSignature.slice(0, 8)}…`);
+
+  await page.locator('.btn.block', { hasText: 'Fermer' }).click();
+  await page.locator('.btn.ghost-red', { hasText: 'TOUT' }).click();
+  await page.waitForSelector('text=Transaction réelle et irréversible');
+  await page.getByRole('button', { name: /vendre pour de vrai/ }).click();
+  await page.waitForSelector('text=Transaction confirmée.', { timeout: 20000 });
+  const after = JSON.parse(await page.evaluate(() => localStorage.getItem('ms.live')));
+  const pos = after.positions[0];
+  if (pos.status !== 'closed' || after.trades.length !== 2 || chain.units !== 0n) throw new Error('sell not booked: ' + JSON.stringify(pos));
+  step(`sell: position closed, realized PNL ${pos.realizedPNLSOL.toFixed(6)} SOL`);
+  await page.locator('.btn.block', { hasText: 'Fermer' }).click();
+  await page.screenshot({ path: `${OUT}/live-3-after-sell.png` });
+  await page.getByRole('button', { name: 'Fermer' }).click();
+
+  // The bot needs its own permission, then trades live through the same pipeline.
+  await page.getByRole('button', { name: 'SNIPER' }).click();
+  await page.getByRole('button', { name: /RÉEL · SOL réels/ }).click();
+  await page.waitForSelector('text=/Autorisez d.abord le bot/');
+  await page.getByRole('button', { name: 'SETTINGS' }).click();
+  await page.getByRole('switch', { name: 'Autoriser le bot en réel' }).click();
+  await page.getByRole('button', { name: 'SNIPER' }).click();
+  await page.getByRole('button', { name: /RÉEL · SOL réels/ }).click();
+  await page.getByRole('button', { name: 'Démarrer le bot' }).click();
+  await page.waitForSelector('text=/LIVE achat TEST/', { timeout: 30000 });
+  await page.screenshot({ path: `${OUT}/live-4-bot.png` });
+  const botLedger = JSON.parse(await page.evaluate(() => localStorage.getItem('ms.live')));
+  const botBuy = botLedger.trades[2];
+  if (chain.sent.length !== 3 || botBuy.reason !== 'strategyEntry' || Math.abs(botBuy.grossSOL - 0.1) > 1e-12)
+    throw new Error('bot trade wrong: ' + JSON.stringify(botBuy));
+  if (!botLedger.processedSignalIds.includes('entry:' + MINT)) throw new Error('signal not marked processed');
+  await page.waitForTimeout(6500);
+  if (chain.sent.length !== 3) throw new Error('bot re-entered the same signal');
+  await page.getByRole('button', { name: 'Arrêter le bot' }).click();
+  step('live bot: needs its own permission, buys capped at 0.1 SOL, never re-enters the same signal');
+
+  console.log(errors.length ? 'PAGE ERRORS:\n' + errors.join('\n') : 'no page errors');
+  await browser.close();
+  process.exit(errors.length ? 1 : 0);
+})().catch((e) => {
+  console.error('FAILED:', e.message);
+  process.exit(1);
+});
