@@ -12,6 +12,9 @@ const TYPES = {
 };
 
 // A real secure origin (not file://): needed by WebCrypto, ES modules and localStorage.
+// PCs without a usable graphics driver draw the particles on the processor instead.
+// Only this app's own files are ever loaded here, never a web page.
+app.commandLine.appendSwitch('enable-unsafe-swiftshader');
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
 let win;
@@ -58,6 +61,8 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith(ORIGIN + '/')) e.preventDefault();
   });
+  for (const [event, visible] of [['minimize', false], ['hide', false], ['restore', true], ['show', true]])
+    win.on(event, () => win?.webContents.send('window-visible', visible));
   // A crashed or reloaded page has no running bot.
   win.webContents.on('did-start-navigation', (d) => d.isMainFrame && !d.isSameDocument && setBotRunning(false));
   win.webContents.on('render-process-gone', () => {
@@ -89,7 +94,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
     protocol.handle('app', serve);
-    session.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false));
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, done) => done(permission === 'fullscreen'));
     ipcMain.on('bot-running', (e, running) => {
       if (win && e.sender === win.webContents) setBotRunning(running === true);
     });

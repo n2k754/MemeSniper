@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useStore, type NoticeKind, type Tab } from '../app/store';
 import { fmtDateTime, fmtDuration, fmtSol } from '../core/format';
 import { IconBriefcase, IconGear, IconHome, IconRadar, IconTarget } from './components/icons';
+import { Cockpit } from './cockpit/Cockpit';
 import { Empty, Logo, Pnl, Sheet } from './components/ui';
 import { Dashboard } from './screens/Dashboard';
 import { Positions } from './screens/Positions';
@@ -46,6 +47,7 @@ function NavStatus() {
 
 export function App() {
   const s = useStore();
+  const cockpit = s.settings.visual.home !== 'classic';
 
   useEffect(() => {
     document.documentElement.dataset.theme = s.settings.appearance.theme;
@@ -53,8 +55,8 @@ export function App() {
   }, [s.settings.appearance.theme, s.settings.appearance.compact]);
 
   return (
-    <div className="app">
-      {s.tab === 'home' && <Dashboard />}
+    <div className="app" data-cockpit={s.tab === 'home' && cockpit}>
+      {s.tab === 'home' && (cockpit ? <Cockpit /> : <Dashboard />)}
       {s.tab === 'scanner' && <Scanner />}
       {s.tab === 'sniper' && <Sniper />}
       {s.tab === 'positions' && <Positions />}
@@ -63,7 +65,7 @@ export function App() {
       <nav className="nav">
         <div className="nav-brand"><Logo /></div>
         {tabs.map((t) => (
-          <button key={t.id} className={s.tab === t.id ? 'on' : ''} onClick={() => s.setTab(t.id)} aria-label={t.label}>
+          <button key={t.id} className={s.tab === t.id ? 'on' : ''} onClick={() => s.setTab(t.id)} aria-label={t.label} title={t.label}>
             {t.icon}
             {t.label}
             {t.id === 'sniper' && s.bot.running && <span className={`live-dot ${s.bot.mode === 'live' ? 'red' : ''}`} />}

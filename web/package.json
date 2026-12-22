@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {
+    "@fontsource-variable/martian-mono": "^5.3.1",
     "@noble/curves": "^2.5.1",
     "@noble/hashes": "^2.5.1",
     "@scure/base": "^2.5.1",

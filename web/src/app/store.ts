@@ -107,6 +107,7 @@ export class AppStore {
       this.dirtyPaper = true;
     }
     this.paper = new PaperTradingEngine(state, this.settings.execution);
+    this.closeOrphans(now);
     this.live = new LiveService(
       () => this.settings.live,
       (ledger, vault) => this.persistLive(ledger, vault),
@@ -117,6 +118,11 @@ export class AppStore {
       new Set([...this.paper.state.ledger.openPositions, ...this.live.ledger.openPositions].map((p) => p.token.address));
     this.market.onEvents = (e) => this.handleEvents(e);
     this.market.onChange = () => this.emit();
+  }
+
+  private closeOrphans(now: number) {
+    const simulated = this.market.source === 'simulated';
+    if (this.paper.closeOrphans((a) => simulated && !!this.market.token(a), now)) this.dirtyPaper = true;
   }
 
   // React binding
@@ -216,6 +222,7 @@ export class AppStore {
       if (this.bot.running && this.bot.mode === 'live' && this.settings.dataSource !== 'dexscreener')
         this.stopBot('Bot live arrêté : la source de données n’est plus live.');
       this.market.setSource(this.settings.dataSource);
+      this.closeOrphans(Date.now());
       if (this.settings.dataSource === 'dexscreener') void this.market.refreshLive();
     }
     this.emit();

@@ -114,4 +114,13 @@ describe('PaperTradingEngine', () => {
     expect(d[0]).toBe(0);
     expect(d[9]).toBe(99);
   });
+
+  it('frees positions whose simulated token is gone, and only those', () => {
+    const e = new PaperTradingEngine(newPortfolio(10, NOW), { feeSOL: 0.001, slippagePercent: 1 });
+    const real = { address: '7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr', symbol: 'REAL', name: 'Real' };
+    for (const t of [tokenRef(token('GONE')), tokenRef(token('HERE')), real]) e.buy(t, 0.5, 1e-6, 'strategyEntry', undefined, NOW);
+    expect(e.closeOrphans((a) => a === token('HERE').address, NOW + 1)).toBe(1);
+    expect(e.state.ledger.openPositions.map((p) => p.token.symbol)).toEqual(['HERE', 'REAL']);
+    expect(e.state.ledger.closedPositions[0].closeReason).toBe('feedLost');
+  });
 });

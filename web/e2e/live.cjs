@@ -179,11 +179,20 @@ const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers
   price.feed = 1.15;
   await page.waitForTimeout(5000);
   if (chain.sent.length !== 3) throw new Error('sold on a feed price the quote did not confirm');
+  await page.getByRole('button', { name: 'HOME' }).click();
+  await page.locator('.ck-flag', { hasText: 'Argent réel' }).waitFor();
   price.quote = 1.15;
+  const big = await page.waitForSelector('.ck-result .win strong', { timeout: 15000 });
+  const bigText = await big.textContent();
+  const chip = await page.locator('.ck-result span').textContent();
   await page.waitForSelector('text=/LIVE Vente rapide TEST/', { timeout: 15000 });
   const sold = JSON.parse(await page.evaluate(() => localStorage.getItem('ms.live'))).trades[3];
   if (sold.reason !== 'quickProfit' || !(sold.realizedPNLSOL > 0) || chain.units !== 0n) throw new Error('fast sale wrong: ' + JSON.stringify(sold));
   await page.screenshot({ path: `${OUT}/live-5-quick-sale.png` });
+  if (chip.includes('paper') || !/^\+\$\d+\.\d\d$/.test(bigText)) throw new Error(`dashboard result wrong: ${bigText} ${chip}`);
+  const solUSD = Number(bigText.slice(2)) / sold.realizedPNLSOL;
+  if (!(solUSD > 20 && solUSD < 1000)) throw new Error(`dashboard shows ${bigText} for ${sold.realizedPNLSOL} SOL`);
+  step(`dashboard: real sale shown in big, ${bigText} (${chip})`);
   await page.getByRole('button', { name: 'Arrêter le bot' }).click();
   step(`live bot: sells at once when the quote really pays, +${sold.realizedPNLSOL.toFixed(4)} SOL, and not before`);
 

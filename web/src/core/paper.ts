@@ -1,7 +1,8 @@
 import { PositionLedger, TradingError, DUST_TOLERANCE, type LedgerData } from './ledger';
 import type { EquityPoint, TokenRef, Trade, TradeReason } from './types';
 import type { ExecutionSettings } from './settings';
-import { computeMetrics } from './metrics';
+import { computeMetrics, lastPrice } from './metrics';
+import { SIM_PREFIX } from './simulator';
 
 export interface PortfolioState {
   startingBalanceSOL: number;
@@ -119,6 +120,16 @@ export class PaperTradingEngine {
     });
     this.state.cashSOL += trade.netSOL;
     return trade;
+  }
+
+  /**
+   * Closes positions on simulated tokens that no longer exist: the simulated market is rebuilt at each
+   * launch, so they would keep a place forever. Sold at their last fill price, the only one known.
+   */
+  closeOrphans(exists: (address: string) => boolean, at: number): number {
+    const lost = this.state.ledger.openPositions.filter((p) => p.token.address.startsWith(SIM_PREFIX) && !exists(p.token.address));
+    for (const p of lost) this.sellFraction(p.id, 1, lastPrice(p, this.state), 'feedLost', at);
+    return lost.length;
   }
 
   consume(signalId: string) {

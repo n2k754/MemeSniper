@@ -20,6 +20,7 @@ export function Dashboard() {
       <div className="header">
         <Logo />
         <div className="row">
+          <button className="btn sm" onClick={() => s.updateSettings((x) => { x.visual.home = 'cockpit'; })}>Vue particules</button>
           <SourceTag source={s.market.source} />
           <button className="icon-btn" aria-label="Notifications" onClick={() => s.setNotificationsOpen(true)}>
             <IconBell />

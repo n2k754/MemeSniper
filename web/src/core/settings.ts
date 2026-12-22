@@ -165,7 +165,43 @@ export interface LiveSettings {
   jupiterApiKey: string;
 }
 
+/** Look of the particle dashboard. Unknown names fall back to the defaults when used. */
+export interface VisualSettings {
+  home: string;
+  shape: string;
+  point: string;
+  palette: string;
+  /** Used by the 'perso' palette, #rrggbb. */
+  colorA: string;
+  colorB: string;
+  colorC: string;
+  count: number;
+  size: number;
+  speed: number;
+  turbulence: number;
+  force: number;
+  glow: boolean;
+  zoom: number;
+  offsetX: number;
+  offsetY: number;
+  tool: string;
+  /** Changes shape and palette after each sale, or every autoSeconds. */
+  auto: boolean;
+  autoSeconds: number;
+  showGains: boolean;
+  showLabels: boolean;
+  sound: boolean;
+  currency: string;
+}
+
+export const defaultVisual: VisualSettings = {
+  home: 'cockpit', shape: 'tore', point: 'round', palette: 'ultraviolet', colorA: '#3a1cff', colorB: '#ff2fb3', colorC: '#ffffff',
+  count: 22_000, size: 2.2, speed: 1, turbulence: 0.15, force: 1, glow: true, zoom: 1, offsetX: 0, offsetY: 0, tool: 'rotate',
+  auto: false, autoSeconds: 40, showGains: true, showLabels: true, sound: false, currency: 'usd',
+};
+
 export interface AppSettings {
+  visual: VisualSettings;
   strategy: StrategyConfig;
   execution: ExecutionSettings;
   scanner: ScannerSettings;
@@ -176,6 +212,7 @@ export interface AppSettings {
 }
 
 export const defaultSettings: AppSettings = {
+  visual: defaultVisual,
   strategy: defaultStrategy,
   execution: defaultExecution,
   scanner: { minLiquidityUSD: 0, maxTokenAgeMinutes: 0, minVolumeUSD: 0, defaultSort: 'newest' },

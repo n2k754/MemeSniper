@@ -14,6 +14,17 @@ Les données du PC et de l'iPhone sont séparées : réglages, historique et wal
 
 **Développement :** `cd web && npm ci && npm run build`, puis `cd ../desktop && npm ci && npm start`. L'installeur est fabriqué sur Windows par `.github/workflows/desktop.yml`.
 
+## Tableau de bord
+
+L'accueil est un cockpit autour d'une sculpture de particules :
+
+- **Formes :** tore, envol, vague, strates, essaim, galaxie, sphère, hélice, et « Marché », qui dessine la vraie courbe du token en cours.
+- **Style :** 6 palettes ou 3 couleurs au choix, ronds, pixels, anneaux ou éclats, nombre, taille, vitesse, agitation, lueur.
+- **Souris ou doigt :** tourner, attraper, repousser, attirer, tourbillon, déplacer. La molette zoome.
+- **Résultats :** chaque vente s'affiche en grand, les pertes en rouge. Les chiffres viennent du registre des trades, et le mode PAPER est toujours indiqué.
+
+L'ancien tableau de bord reste disponible dans **Personnaliser → Ancien tableau de bord**.
+
 ## Stratégie du bot
 
 - **Vente rapide :** le bot vend tout dès que le bénéfice **net** (frais et slippage déduits) atteint 4 %. Stop loss à 12 %, durée max de 15 min. En réel, la vente ne part que si la quote Jupiter est vraiment bénéficiaire.
@@ -41,9 +52,10 @@ Fonctionnalités : 5 onglets (HOME, SCANNER, SNIPER, POSITIONS, SETTINGS), march
 cd web
 npm install
 npm run dev        # serveur local
-npm test           # 60 tests unitaires (comptabilité, stratégie, crypto : vecteurs BIP-39, SLIP-0010, RFC 8032)
+npm test           # 75 tests unitaires (comptabilité, stratégie, crypto : vecteurs BIP-39, SLIP-0010, RFC 8032)
 npm run build      # build de production dans web/dist
 node e2e/smoke.cjs http://localhost:4173/ screenshots   # parcours complet sur iPhone émulé (après `npx vite preview`)
+node e2e/cockpit.cjs http://localhost:4173/ screenshots # tableau de bord à particules, PC et iPhone
 node e2e/live.cjs  http://localhost:4173/ screenshots   # trading réel de bout en bout contre Jupiter/RPC simulés
 ```
 

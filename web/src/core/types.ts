@@ -61,7 +61,7 @@ export interface PricePoint {
 export type TradeSide = 'buy' | 'sell';
 export type TradingMode = 'paper' | 'live';
 export type TradeReason = 'manual' | 'strategyEntry' | 'takeProfit' | 'stopLoss' | 'maxHoldTime'
-  | 'quickProfit' | 'gemRecover' | 'gemTarget' | 'trailingStop';
+  | 'quickProfit' | 'gemRecover' | 'gemTarget' | 'trailingStop' | 'feedLost';
 
 export const reasonTitle: Record<TradeReason, string> = {
   manual: 'Manuel',
@@ -73,6 +73,7 @@ export const reasonTitle: Record<TradeReason, string> = {
   gemRecover: 'Mise récupérée',
   gemTarget: 'Objectif gem',
   trailingStop: 'Stop suiveur',
+  feedLost: 'Token simulé disparu',
 };
 
 export interface Trade {

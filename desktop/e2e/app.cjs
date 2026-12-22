@@ -24,13 +24,46 @@ const quit = async (a) => { await a.evaluate(({ BrowserWindow }) => BrowserWindo
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && !m.text().startsWith('Failed to load resource') && errors.push(m.text()));
-  await page.waitForSelector('.nav-status');
+  await page.waitForSelector('.ck-stage canvas');
   const env = await page.evaluate(() => ({ origin: location.origin, secure: isSecureContext, node: typeof window.require, bridge: Object.keys(window.memesniper) }));
   check(env.origin === 'app://memesniper' && env.secure && env.node === 'undefined', JSON.stringify(env));
   check((await page.locator('.nav').boundingBox()).height > 500, 'sidebar expected');
   await page.waitForTimeout(1200);
   await page.screenshot({ path: `${OUT}/pc-1-home.png` });
   step('PC layout in a secure, isolated window');
+
+  // The particle dashboard draws, and rests while the window is minimized.
+  check(!(await page.locator('.ck-nogl').count()), 'no particles: ' + (await page.locator('.ck-nogl').allInnerTexts()));
+  const drawing = () => page.evaluate(async () => {
+    const line = document.querySelector('.ck-lines line');
+    const at = () => line.getAttribute('x1') + ',' + line.getAttribute('y1');
+    const before = at();
+    await new Promise((r) => setTimeout(r, 700));
+    return at() !== before;
+  });
+  // Without a window manager (xvfb) the system never reports the change: send the event ourselves there.
+  const win = async (fn) => {
+    const reported = await a.evaluate(async ({ BrowserWindow }, f) => {
+      const w = BrowserWindow.getAllWindows()[0];
+      let seen = false;
+      w.once(f, () => { seen = true; });
+      w[f]();
+      await new Promise((r) => setTimeout(r, 600));
+      const real = seen;
+      if (!real) w.emit(f);
+      return real;
+    }, fn);
+    check(reported || process.platform === 'linux', fn + ' was not reported by the system');
+    console.log(`  ${fn}: ${reported ? 'reported by the system' : 'event sent by the test'}`);
+  };
+  check(await drawing(), 'the particles should move');
+  await win('minimize');
+  await page.waitForTimeout(400);
+  check(!(await drawing()), 'the particles should rest while minimized');
+  await win('restore');
+  await page.waitForTimeout(600);
+  check(await drawing(), 'the particles should move again');
+  step('particle dashboard, at rest while minimized');
 
   await page.getByRole('button', { name: 'SETTINGS' }).click();
   await page.getByRole('button', { name: 'Importer un wallet' }).click();

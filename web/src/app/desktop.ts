@@ -3,6 +3,8 @@ export interface DesktopBridge {
   version: string;
   /** Keeps the PC awake while the bot runs, and asks before closing the window. */
   setBotRunning(running: boolean): void;
+  /** Calls back when the window is minimized or shown again. Returns the unsubscribe function. */
+  onVisible?(listener: (visible: boolean) => void): () => void;
 }
 
 export const desktop: DesktopBridge | undefined =
