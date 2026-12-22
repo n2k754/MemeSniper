@@ -1,5 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { desktop } from './app/desktop';
 import { store } from './app/store';
 import { App } from './ui/App';
 import './ui/styles.css';
@@ -12,7 +13,7 @@ createRoot(document.getElementById('root')!).render(
 );
 
 // Offline shell. Market and trading requests always go to the network.
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+if (!desktop && 'serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   });

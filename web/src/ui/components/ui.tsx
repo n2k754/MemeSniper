@@ -5,6 +5,13 @@ import { riskTitle } from '../../core/risk';
 import type { DataSource, Token, TradingMode } from '../../core/types';
 import { IconClose } from './icons';
 
+export const Logo = () => (
+  <div className="logo">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#00E599" strokeWidth="2.2"><circle cx="12" cy="12" r="8" /><path d="M12 2v5M12 17v5M2 12h5M17 12h5" /><circle cx="12" cy="12" r="2" fill="#FF465C" stroke="none" /></svg>
+    <div>MEME<span>SNIPER</span></div>
+  </div>
+);
+
 export const pnlClass = (v: number) => (v > 1e-9 ? 'up' : v < -1e-9 ? 'down' : 'flat');
 
 export function Pnl({ value, decimals = 3, unit = ' SOL', className = '' }: { value: number; decimals?: number; unit?: string; className?: string }) {

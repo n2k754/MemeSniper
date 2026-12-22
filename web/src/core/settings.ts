@@ -12,6 +12,23 @@ export interface StrategyConfig {
   stopLossPercent: number;
   /** 0 disables the rule. */
   maxHoldMinutes: number;
+  /** Bot trades: sell as soon as the profit after all costs reaches quickProfitPercent. */
+  quickSell: boolean;
+  quickProfitPercent: number;
+  quickStopLossPercent: number;
+  /** 0 disables the rule. */
+  quickMaxHoldMinutes: number;
+  /** Exception to the fast sale: a token scoring gemMinScore or more is kept to ride a big run. */
+  gemEnabled: boolean;
+  gemMinScore: number;
+  gemMaxPositions: number;
+  /** Sell back the stake at this multiple of the entry price. */
+  gemRecoverMultiple: number;
+  /** Sell everything at this multiple. */
+  gemTargetMultiple: number;
+  /** Sell when the price falls this far below its peak, once that level is in profit. */
+  gemTrailingPercent: number;
+  gemStopLossPercent: number;
   /** Realized loss of the day at which the bot stops opening positions. */
   maxDailyLossSOL: number;
   minLiquidityUSD: number;
@@ -35,6 +52,17 @@ export const defaultStrategy: StrategyConfig = {
   takeProfitPercent: 60,
   stopLossPercent: 25,
   maxHoldMinutes: 0,
+  quickSell: true,
+  quickProfitPercent: 4,
+  quickStopLossPercent: 12,
+  quickMaxHoldMinutes: 15,
+  gemEnabled: true,
+  gemMinScore: 75,
+  gemMaxPositions: 2,
+  gemRecoverMultiple: 2,
+  gemTargetMultiple: 100,
+  gemTrailingPercent: 35,
+  gemStopLossPercent: 25,
   maxDailyLossSOL: 1,
   minLiquidityUSD: 8_000,
   maxTokenAgeMinutes: 60,
@@ -55,6 +83,13 @@ export const presets: Record<'conservative' | 'default' | 'degen', StrategyConfi
     maxExposurePercent: 25,
     takeProfitPercent: 35,
     stopLossPercent: 15,
+    quickProfitPercent: 3,
+    quickStopLossPercent: 8,
+    quickMaxHoldMinutes: 10,
+    gemMinScore: 85,
+    gemMaxPositions: 1,
+    gemTrailingPercent: 30,
+    gemStopLossPercent: 15,
     maxDailyLossSOL: 0.5,
     minLiquidityUSD: 20_000,
     minVolumeUSD: 15_000,
@@ -71,6 +106,13 @@ export const presets: Record<'conservative' | 'default' | 'degen', StrategyConfi
     maxExposurePercent: 80,
     takeProfitPercent: 120,
     stopLossPercent: 35,
+    quickProfitPercent: 6,
+    quickStopLossPercent: 18,
+    quickMaxHoldMinutes: 20,
+    gemMinScore: 65,
+    gemMaxPositions: 4,
+    gemTrailingPercent: 45,
+    gemStopLossPercent: 35,
     maxDailyLossSOL: 3,
     minLiquidityUSD: 4_000,
     maxTokenAgeMinutes: 30,

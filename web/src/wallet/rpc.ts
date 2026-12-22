@@ -41,8 +41,9 @@ export class SolanaRPC {
   async tokenBalances(owner: string): Promise<TokenBalance[]> {
     type Acc = { account: { data: { parsed: { info: { mint: string; tokenAmount: { amount: string; decimals: number } } } } } };
     const merged = new Map<string, TokenBalance>();
-    for (const programId of [TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
-      const r = await this.call<{ value: Acc[] }>('getTokenAccountsByOwner', [owner, { programId }, { encoding: 'jsonParsed', commitment: 'confirmed' }]);
+    const results = await Promise.all([TOKEN_PROGRAM, TOKEN_2022_PROGRAM].map((programId) =>
+      this.call<{ value: Acc[] }>('getTokenAccountsByOwner', [owner, { programId }, { encoding: 'jsonParsed', commitment: 'confirmed' }])));
+    for (const r of results) {
       for (const acc of r.value) {
         const info = acc.account.data.parsed.info;
         const prev = merged.get(info.mint)?.amount ?? 0n;
@@ -70,7 +71,7 @@ export class SolanaRPC {
     return s.confirmationStatus === 'confirmed' || s.confirmationStatus === 'finalized' ? { status: 'confirmed' } : { status: 'pending' };
   }
 
-  async waitForConfirmation(signature: string, timeoutMs = 60_000, pollMs = 1_500): Promise<Confirmation> {
+  async waitForConfirmation(signature: string, timeoutMs = 60_000, pollMs = 700): Promise<Confirmation> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const s = await this.status(signature);

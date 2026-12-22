@@ -82,6 +82,26 @@ export class PositionLedger {
     this.processed.add(signalId);
   }
 
+  /** Keeps a winning position as a gem. */
+  markGem(positionId: string, score: number, priceSOL: number, at: number) {
+    const p = this.position(positionId);
+    if (p && isOpen(p) && !p.gem) p.gem = { since: at, score, peakPriceSOL: priceSOL, recovered: false };
+  }
+
+  /** Raises the peak of every open gem. Returns true if one changed. */
+  trackPeaks(prices: Record<string, number>) {
+    let changed = false;
+    for (const p of this.positions) {
+      if (!p.gem || !isOpen(p)) continue;
+      const price = prices[p.token.address];
+      if (price > p.gem.peakPriceSOL) {
+        p.gem.peakPriceSOL = price;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   recordBuy(a: {
     token: TokenRef;
     quantity: number;
@@ -186,6 +206,7 @@ export class PositionLedger {
     pos.proceedsSOL += net;
     pos.realizedPNLSOL += realized;
     pos.feesPaidSOL += fee;
+    if (pos.gem && a.reason === 'gemRecover') pos.gem.recovered = true;
     if (full) {
       pos.status = 'closed';
       pos.closedAt = a.at;

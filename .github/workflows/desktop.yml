@@ -1,0 +1,57 @@
+name: PC app (Windows)
+
+on:
+  push:
+    branches: [main]
+    paths: ['desktop/**', 'web/**', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+      - name: Build the web app
+        working-directory: web
+        run: npm ci && npm test && npm run build
+      - name: Build the installer
+        working-directory: desktop
+        run: npm ci && npm run dist
+      - name: Test the packaged app
+        working-directory: desktop
+        run: |
+          npm install --no-save playwright
+          node e2e/app.cjs release/win-unpacked/MemeSniper.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pc-screenshots
+          path: desktop/screenshots
+          if-no-files-found: ignore
+      - name: Publish the release
+        working-directory: desktop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="pc-v$(node -p "require('./package.json').version")"
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --target "$GITHUB_SHA" --latest \
+            --title "MemeSniper PC ${tag#pc-v}" \
+            --notes "MemeSniper-Setup.exe : installeur Windows. MemeSniper-Portable.exe : version sans installation. App non signée : Informations complémentaires, puis Exécuter quand même."
+          gh release upload "$tag" release/MemeSniper-Setup.exe release/MemeSniper-Portable.exe --clobber

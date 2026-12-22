@@ -1,8 +1,8 @@
 import { useEffect } from 'react';
 import { useStore, type NoticeKind, type Tab } from '../app/store';
-import { fmtDateTime } from '../core/format';
+import { fmtDateTime, fmtDuration, fmtSol } from '../core/format';
 import { IconBriefcase, IconGear, IconHome, IconRadar, IconTarget } from './components/icons';
-import { Empty, Sheet } from './components/ui';
+import { Empty, Logo, Pnl, Sheet } from './components/ui';
 import { Dashboard } from './screens/Dashboard';
 import { Positions } from './screens/Positions';
 import { Scanner } from './screens/Scanner';
@@ -20,8 +20,29 @@ const tabs: { id: Tab; label: string; icon: JSX.Element }[] = [
 
 const noticeColor: Record<NoticeKind, string> = {
   newToken: 'var(--blue)', opened: 'var(--green)', closed: 'var(--text2)', takeProfit: 'var(--green)', stopLoss: 'var(--red)',
-  botStarted: 'var(--green)', botStopped: 'var(--amber)', dailyLimit: 'var(--amber)', error: 'var(--red)', live: 'var(--red)',
+  botStarted: 'var(--green)', botStopped: 'var(--amber)', dailyLimit: 'var(--amber)', error: 'var(--red)', live: 'var(--red)', gem: 'var(--purple)',
 };
+
+/** Sidebar footer, PC layout only. */
+function NavStatus() {
+  const s = useStore();
+  const m = s.metrics();
+  const running = s.bot.running;
+  const live = s.bot.mode === 'live';
+  return (
+    <div className="nav-status">
+      <div className="micro">Bot</div>
+      <div className={`bold small ${running ? (live ? 'down' : 'up') : 'muted'}`}>{running ? `● ${live ? 'RÉEL' : 'PAPER'} · ${fmtDuration(Date.now() - s.bot.startedAt)}` : '○ Arrêté'}</div>
+      <div className="micro" style={{ marginTop: 8 }}>Compte paper</div>
+      <div className="num bold small">{fmtSol(m.totalValueSOL, 3)} SOL</div>
+      <div className="tiny">Jour <Pnl value={m.dailyPNLSOL} /></div>
+      {s.live.hasWallet && s.settings.live.isEnabled && <>
+        <div className="micro" style={{ marginTop: 8 }}>Wallet réel</div>
+        <div className="num bold small">{s.live.solBalance === undefined ? '—' : `${fmtSol(s.live.solBalance, 4)} SOL`}</div>
+      </>}
+    </div>
+  );
+}
 
 export function App() {
   const s = useStore();
@@ -40,6 +61,7 @@ export function App() {
       {s.tab === 'settings' && <Settings />}
 
       <nav className="nav">
+        <div className="nav-brand"><Logo /></div>
         {tabs.map((t) => (
           <button key={t.id} className={s.tab === t.id ? 'on' : ''} onClick={() => s.setTab(t.id)} aria-label={t.label}>
             {t.icon}
@@ -47,6 +69,7 @@ export function App() {
             {t.id === 'sniper' && s.bot.running && <span className={`live-dot ${s.bot.mode === 'live' ? 'red' : ''}`} />}
           </button>
         ))}
+        <NavStatus />
       </nav>
 
       <div className="toasts">

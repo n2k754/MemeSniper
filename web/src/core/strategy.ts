@@ -1,12 +1,16 @@
 import type { PositionLedger } from './ledger';
+import { assessGem } from './gem';
 import type { ExecutionSettings, StrategyConfig } from './settings';
 import { entrySize } from './settings';
 import type { Position, Token, TokenRef, TradeReason } from './types';
-import { buyRatio, entryPrice, marketValue, startOfDay, tokenAge, tokenRef, txnTotal, unrealizedPNLPercent } from './types';
+import { breakEvenPrice, buyRatio, entryPrice, marketValue, startOfDay, tokenAge, tokenRef, txnTotal, unrealizedPNLPercent } from './types';
 
 export type StrategyAction =
   | { kind: 'enter'; token: TokenRef; amountSOL: number; priceSOL: number; signalId: string }
-  | { kind: 'exit'; positionId: string; priceSOL: number; reason: TradeReason };
+  /** `fraction` of the open quantity, 1 = everything. */
+  | { kind: 'exit'; positionId: string; priceSOL: number; reason: TradeReason; fraction: number }
+  /** Profitable, but kept as a potential big runner. */
+  | { kind: 'keepGem'; positionId: string; priceSOL: number; score: number; reasons: string[] };
 
 export interface StrategyEvaluation {
   actions: StrategyAction[];
@@ -21,13 +25,60 @@ export const entrySignalId = (t: { address: string }) => `entry:${t.address}`;
 export const entries = (e: StrategyEvaluation) => e.actions.filter((a) => a.kind === 'enter') as Extract<StrategyAction, { kind: 'enter' }>[];
 export const exits = (e: StrategyEvaluation) => e.actions.filter((a) => a.kind === 'exit') as Extract<StrategyAction, { kind: 'exit' }>[];
 
-export function exitReason(c: StrategyConfig, p: Position, price: number, now: number): TradeReason | undefined {
+export const gemKeeps = (e: StrategyEvaluation) => e.actions.filter((a) => a.kind === 'keepGem') as Extract<StrategyAction, { kind: 'keepGem' }>[];
+
+/** SOL a full sale would bring in after slippage and fees. */
+export const netProceeds = (p: Position, price: number, x: ExecutionSettings) =>
+  Math.max(0, p.quantity * price * (1 - Math.min(Math.max(x.slippagePercent, 0), 50) / 100) - Math.max(0, x.feeSOL));
+
+/** Profit of a full sale after every cost, percent of what is still invested. */
+export const netProfitPercent = (p: Position, price: number, x: ExecutionSettings) =>
+  p.costBasisSOL > 0 ? (netProceeds(p, price, x) / p.costBasisSOL - 1) * 100 : 0;
+
+type Exit = { reason: TradeReason; fraction: number };
+
+/** The fast rules cover the bot's own trades. Positions opened by hand keep the classic rules. */
+export const isQuick = (c: StrategyConfig, p: Position) => c.quickSell && p.openedBy === 'strategyEntry';
+
+/** Classic take profit, stop loss and max hold. */
+function classicExit(c: StrategyConfig, p: Position, price: number, now: number): Exit | undefined {
   const pnl = unrealizedPNLPercent(p, price);
-  if (c.takeProfitPercent > 0 && pnl >= c.takeProfitPercent) return 'takeProfit';
-  if (c.stopLossPercent > 0 && pnl <= -c.stopLossPercent) return 'stopLoss';
-  if (c.maxHoldMinutes > 0 && now - p.openedAt >= c.maxHoldMinutes * 60_000) return 'maxHoldTime';
+  if (c.takeProfitPercent > 0 && pnl >= c.takeProfitPercent) return { reason: 'takeProfit', fraction: 1 };
+  if (c.stopLossPercent > 0 && pnl <= -c.stopLossPercent) return { reason: 'stopLoss', fraction: 1 };
+  if (c.maxHoldMinutes > 0 && now - p.openedAt >= c.maxHoldMinutes * 60_000) return { reason: 'maxHoldTime', fraction: 1 };
   return undefined;
 }
+
+/** Sells on the first real profit, cuts losses early, never lets a trade drag on. */
+function quickExit(c: StrategyConfig, x: ExecutionSettings, p: Position, price: number, now: number): Exit | undefined {
+  if (netProfitPercent(p, price, x) >= Math.max(0, c.quickProfitPercent)) return { reason: 'quickProfit', fraction: 1 };
+  if (c.quickStopLossPercent > 0 && unrealizedPNLPercent(p, price) <= -c.quickStopLossPercent) return { reason: 'stopLoss', fraction: 1 };
+  if (c.quickMaxHoldMinutes > 0 && now - p.openedAt >= c.quickMaxHoldMinutes * 60_000) return { reason: 'maxHoldTime', fraction: 1 };
+  return undefined;
+}
+
+/** Rides the run: stake back at ×2, then a trailing stop until the target. */
+function gemExit(c: StrategyConfig, x: ExecutionSettings, p: Position, price: number): Exit | undefined {
+  const gem = p.gem!;
+  const entry = entryPrice(p);
+  const breakEven = breakEvenPrice(p);
+  if (c.gemTargetMultiple > 1 && price >= entry * c.gemTargetMultiple) return { reason: 'gemTarget', fraction: 1 };
+  if (c.gemTrailingPercent > 0) {
+    const level = Math.max(gem.peakPriceSOL, price) * (1 - c.gemTrailingPercent / 100);
+    // Below break-even the stop loss is in charge.
+    if (level >= breakEven && price <= level) return { reason: 'trailingStop', fraction: 1 };
+  }
+  if (c.gemStopLossPercent > 0 && price <= breakEven * (1 - c.gemStopLossPercent / 100)) return { reason: 'stopLoss', fraction: 1 };
+  if (!gem.recovered && c.gemRecoverMultiple > 1 && price >= entry * c.gemRecoverMultiple) {
+    const slip = 1 - Math.min(Math.max(x.slippagePercent, 0), 50) / 100;
+    const fraction = (p.costBasisSOL + Math.max(0, x.feeSOL)) / (p.quantity * price * slip);
+    if (fraction < 0.95) return { reason: 'gemRecover', fraction };
+  }
+  return undefined;
+}
+
+export const exitFor = (c: StrategyConfig, x: ExecutionSettings, p: Position, price: number, now: number): Exit | undefined =>
+  p.gem ? gemExit(c, x, p, price) : isQuick(c, p) ? quickExit(c, x, p, price, now) : classicExit(c, p, price, now);
 
 /** undefined when the token passes every entry filter. */
 export function entryRejection(c: StrategyConfig, t: Token, held: Set<string>, ledger: PositionLedger, now: number): string | undefined {
@@ -45,7 +96,7 @@ export function entryRejection(c: StrategyConfig, t: Token, held: Set<string>, l
 }
 
 /**
- * Pure decision logic. Exits first (take profit, stop loss, max hold), then entries, which are
+ * Pure decision logic. Exits first (fast sale, gem or classic rules), then entries, which are
  * blocked by the daily loss limit and capped by open positions, balance and exposure.
  */
 export function evaluateStrategy(a: {
@@ -61,17 +112,30 @@ export function evaluateStrategy(a: {
   const { config: c, ledger, now } = a;
   const result: StrategyEvaluation = { actions: [], dailyLossLimitReached: false, eligibleCount: 0, skipped: {} };
   const prices: Record<string, number> = {};
-  for (const t of a.tokens) if (!(t.address in prices)) prices[t.address] = t.priceSOL;
+  const byAddress = new Map<string, Token>();
+  for (const t of a.tokens) {
+    if (byAddress.has(t.address)) continue;
+    byAddress.set(t.address, t);
+    prices[t.address] = t.priceSOL;
+  }
 
   const exiting = new Set<string>();
+  let gemCount = ledger.openPositions.filter((p) => p.gem).length;
   for (const p of ledger.openPositions) {
     const price = prices[p.token.address];
     if (!(price > 0)) continue;
-    const reason = exitReason(c, p, price, now);
-    if (reason) {
-      result.actions.push({ kind: 'exit', positionId: p.id, priceSOL: price, reason });
-      exiting.add(p.id);
+    const exit = exitFor(c, a.execution, p, price, now);
+    if (!exit) continue;
+    if (exit.reason === 'quickProfit' && c.gemEnabled && gemCount < c.gemMaxPositions) {
+      const gem = assessGem(byAddress.get(p.token.address)!, now);
+      if (gem.score >= c.gemMinScore) {
+        result.actions.push({ kind: 'keepGem', positionId: p.id, priceSOL: price, score: gem.score, reasons: gem.reasons });
+        gemCount++;
+        continue;
+      }
     }
+    result.actions.push({ kind: 'exit', positionId: p.id, priceSOL: price, ...exit });
+    if (exit.fraction >= 1) exiting.add(p.id);
   }
 
   const dailyRealized = ledger.realizedPNLSince(startOfDay(now));

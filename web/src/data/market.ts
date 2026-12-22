@@ -3,12 +3,16 @@ import type { DataSource, PricePoint, Token } from '../core/types';
 import { isValidSolanaAddress } from '../wallet/keypair';
 import { DexScreenerClient, tokensFromPairs } from './dexscreener';
 
-const LIVE_POLL_MS = 10_000;
+/** Discovery of new tokens and refresh of the whole list. */
+const LIVE_POLL_MS = 5_000;
+/** Prices of open positions: exits depend on them. Well under DexScreener's 300 requests per minute. */
+const PINNED_POLL_MS = 1_500;
+const ERROR_BACKOFF_MS = 15_000;
 const MAX_LIVE_HISTORY = 2_000;
 
 /**
  * One source of market data, two providers: the simulator (ticked every second, every token labeled
- * SIMULATED) and DexScreener (polled every 10 s, real Solana tokens labeled LIVE).
+ * SIMULATED) and DexScreener (polled every 5 s, open positions every 1.5 s, real Solana tokens labeled LIVE).
  */
 export class MarketService {
   tokens: Token[] = [];
@@ -25,6 +29,8 @@ export class MarketService {
   private tracked = new Set<string>();
   private lastSolRefresh = 0;
   private lastPoll = 0;
+  private lastPinnedPoll = 0;
+  private pinnedBusy = false;
   private dex = new DexScreenerClient();
 
   pinned: () => Set<string> = () => new Set();
@@ -91,6 +97,9 @@ export class MarketService {
     } else if (now - this.lastPoll >= LIVE_POLL_MS && !this.isLoading) {
       this.lastPoll = now;
       void this.refreshLive();
+    } else if (now - this.lastPinnedPoll >= PINNED_POLL_MS && !this.isLoading && !this.pinnedBusy && this.lastSolRefresh > 0 && this.pinned().size > 0) {
+      this.lastPinnedPoll = now;
+      void this.refreshPinned();
     }
   }
 
@@ -131,9 +140,33 @@ export class MarketService {
       if (events.length) this.onEvents(events);
     } catch (e) {
       this.lastError = `Données live indisponibles : ${(e as Error).message}`;
+      this.lastPoll = Date.now() + ERROR_BACKOFF_MS - LIVE_POLL_MS;
     } finally {
       this.isLoading = false;
       this.onChange();
+    }
+  }
+
+  /** Fast price refresh of the open positions only. */
+  private async refreshPinned() {
+    this.pinnedBusy = true;
+    try {
+      const wanted = [...this.pinned()].filter(isValidSolanaAddress);
+      if (!wanted.length) return;
+      const pairs = await this.dex.pairs(wanted);
+      if (this.source !== 'dexscreener') return;
+      const now = Date.now();
+      for (const t of tokensFromPairs(pairs, this.solPriceUSD, now, this.liveTokens)) {
+        this.appendHistory(t, this.liveTokens.get(t.address), now);
+        this.liveTokens.set(t.address, t);
+      }
+      this.lastUpdate = now;
+      this.publishLive();
+      this.onChange();
+    } catch {
+      this.lastPinnedPoll = Date.now() + ERROR_BACKOFF_MS / 3; // the full refresh reports errors
+    } finally {
+      this.pinnedBusy = false;
     }
   }
 

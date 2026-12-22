@@ -1,9 +1,11 @@
 import { useState } from 'react';
+import { desktop } from '../../app/desktop';
 import { useStore } from '../../app/store';
 import { fmtDuration, fmtSol, fmtTime } from '../../core/format';
 import { presets, type StrategyConfig } from '../../core/settings';
 import type { TradingMode } from '../../core/types';
 import { IconLock, IconUnlock } from '../components/icons';
+import { PositionRow } from '../components/rows';
 import { Empty, NumberRow, SectionTitle, Segmented, Stat, ToggleRow } from '../components/ui';
 import { UnlockSheet } from './WalletSheets';
 
@@ -20,6 +22,7 @@ export function Sniper() {
   const blocker = s.botStartBlocker(selected);
   const ev = s.bot.lastEval;
   const live = selected === 'live';
+  const open = (live ? s.live.ledger : s.paper.state.ledger).openPositions.slice().reverse();
 
   const toggle = () => {
     if (running) return s.stopBot();
@@ -35,6 +38,8 @@ export function Sniper() {
         {running ? <span className={`tag ${s.bot.mode === 'live' ? 'red' : 'green'}`}><span className="dot pulse" /> {s.bot.mode === 'live' ? 'LIVE' : 'PAPER'} · {fmtDuration(now - s.bot.startedAt)}</span> : <span className="tag gray">ARRÊTÉ</span>}
       </div>
 
+      <div className="cols three">
+      <div className="colm">
       {liveAvailable && !running && (
         <Segmented value={mode} onChange={setMode} options={[{ value: 'paper', label: 'PAPER · SOL virtuels', color: 'green' }, { value: 'live', label: 'RÉEL · SOL réels', color: 'red' }]} />
       )}
@@ -61,7 +66,7 @@ export function Sniper() {
         <Stat label="Éligibles" value={ev ? ev.eligibleCount : '—'} />
       </div>
       {ev && <div className="tiny muted center">Dernier cycle {fmtTime(s.bot.lastCycle)} · {ev.actions.length} action(s){ev.dailyLossLimitReached ? ' · PERTE JOURNALIÈRE MAX ATTEINTE' : ''}</div>}
-      <div className="tiny muted">Quand le bot tourne, le take profit et le stop loss gèrent aussi vos positions manuelles du même mode. Arrêter le bot ne ferme aucune position. Sur iPhone, le bot ne tourne que lorsque l'app est ouverte à l'écran.</div>
+      <div className="tiny muted">La vente rapide ne concerne que les achats du bot. Vos positions manuelles du même mode suivent les sorties classiques. Arrêter le bot ne ferme aucune position, et plus rien ne la surveille. {desktop ? "Vous pouvez réduire la fenêtre : le bot continue tant que l'app est ouverte et que le PC est allumé." : "Sur iPhone, le bot ne tourne que lorsque l'app est ouverte à l'écran."}</div>
 
       <SectionTitle title="Préréglages" />
       <div className="grid3">
@@ -81,8 +86,35 @@ export function Sniper() {
         <NumberRow label="Exposition max" unit="%" max={100} value={c.maxExposurePercent} onChange={(v) => set((x) => { x.maxExposurePercent = v; })} />
       </div>
 
-      <SectionTitle title="Sorties" />
+      </div>
+      <div className="colm">
+      <SectionTitle title="Vente rapide" />
       <div className="card tight list">
+        <ToggleRow label="Vendre dès que c'est profitable" hint="Vend tout dès que le bénéfice est réel, frais et slippage déduits" on={c.quickSell} onChange={(v) => set((x) => { x.quickSell = v; })} />
+        {c.quickSell && <>
+          <NumberRow label="Bénéfice net visé" hint="Après tous les frais" unit="%" value={c.quickProfitPercent} onChange={(v) => set((x) => { x.quickProfitPercent = v; })} />
+          <NumberRow label="Stop loss rapide" hint="0 = désactivé" unit="%" max={100} value={c.quickStopLossPercent} onChange={(v) => set((x) => { x.quickStopLossPercent = v; })} />
+          <NumberRow label="Durée max d'un trade" hint="Vend même à perte passé ce délai. 0 = désactivé" unit="min" value={c.quickMaxHoldMinutes} onChange={(v) => set((x) => { x.quickMaxHoldMinutes = v; })} />
+        </>}
+      </div>
+
+      <SectionTitle title="Gems · coins à ne pas manquer" />
+      <div className="card tight list">
+        <ToggleRow label="Garder les gems" hint="Au moment de vendre, un token au score élevé est gardé pour viser gros" on={c.gemEnabled} onChange={(v) => set((x) => { x.gemEnabled = v; })} />
+        {c.gemEnabled && <>
+          <NumberRow label="Score minimum" hint="Sur 100. Plus haut = plus rare" integer max={100} unit="" value={c.gemMinScore} onChange={(v) => set((x) => { x.gemMinScore = v; })} />
+          <NumberRow label="Gems gardés max" hint="Les autres places restent pour les trades rapides" integer max={50} unit="" value={c.gemMaxPositions} onChange={(v) => set((x) => { x.gemMaxPositions = v; })} />
+          <NumberRow label="Récupérer la mise à" hint="Revend de quoi rembourser l'achat. 0 = désactivé" unit="×" value={c.gemRecoverMultiple} onChange={(v) => set((x) => { x.gemRecoverMultiple = v; })} />
+          <NumberRow label="Objectif" hint="Vend tout à ce multiple. 0 = désactivé" unit="×" value={c.gemTargetMultiple} onChange={(v) => set((x) => { x.gemTargetMultiple = v; })} />
+          <NumberRow label="Stop suiveur" hint="Vend après cette baisse depuis le plus haut" unit="%" max={95} value={c.gemTrailingPercent} onChange={(v) => set((x) => { x.gemTrailingPercent = v; })} />
+          <NumberRow label="Stop loss gem" hint="0 = désactivé" unit="%" max={100} value={c.gemStopLossPercent} onChange={(v) => set((x) => { x.gemStopLossPercent = v; })} />
+          <div className="tiny muted" style={{ padding: '10px var(--pad)' }}>Le score mesure l'activité du moment : achats, volume, taille. Il ne prédit pas un ×100, et la plupart des gems n'iront pas au bout.</div>
+        </>}
+      </div>
+
+      <SectionTitle title="Sorties classiques" />
+      <div className="card tight list">
+        <div className="tiny muted" style={{ padding: '10px var(--pad)' }}>{c.quickSell ? 'Pour vos positions manuelles uniquement.' : 'Pour toutes les positions, sauf les gems.'}</div>
         <NumberRow label="Take profit" hint="0 = désactivé" unit="%" value={c.takeProfitPercent} onChange={(v) => set((x) => { x.takeProfitPercent = v; })} />
         <NumberRow label="Stop loss" hint="0 = désactivé" unit="%" max={100} value={c.stopLossPercent} onChange={(v) => set((x) => { x.stopLossPercent = v; })} />
         <NumberRow label="Durée de détention max" hint="0 = désactivé" unit="min" value={c.maxHoldMinutes} onChange={(v) => set((x) => { x.maxHoldMinutes = v; })} />
@@ -100,15 +132,26 @@ export function Sniper() {
         <NumberRow label="Transactions 5m min" integer unit="" value={c.minTxns5m} onChange={(v) => set((x) => { x.minTxns5m = v; })} />
       </div>
 
+      </div>
+      <div className="colm">
+      <div className="desktop-only">
+        <SectionTitle title={`Positions ouvertes · ${live ? 'RÉEL' : 'PAPER'}`} />
+        <div className="card tight list">
+          {open.length === 0 ? <Empty title="Aucune position ouverte" /> :
+            open.map((p) => <PositionRow key={p.id} p={p} price={s.priceOf(p)} now={now} onClick={() => s.openToken(p.token.address)} />)}
+        </div>
+      </div>
       <SectionTitle title="Journal d'activité" right={s.bot.log.length > 0 ? <button className="link" onClick={() => { s.bot.log = []; s.emit(); }}>Effacer</button> : undefined} />
       <div className="card tight list">
         {s.bot.log.length === 0 ? <Empty title="Aucune activité" sub="Démarrez le bot pour voir ses décisions ici." /> :
           s.bot.log.slice(0, 60).map((l) => (
             <div key={l.id} className="log-row">
               <span className="t">{fmtTime(l.at)}</span>
-              <span className={l.kind === 'entry' ? 'up' : l.kind === 'exit' ? 'flat' : l.kind === 'error' ? 'down' : l.kind === 'blocked' ? '' : 'muted'} style={l.kind === 'blocked' ? { color: 'var(--amber)' } : undefined}>{l.text}</span>
+              <span className={l.kind === 'entry' ? 'up' : l.kind === 'exit' ? 'flat' : l.kind === 'error' ? 'down' : l.kind === 'blocked' ? '' : 'muted'} style={l.kind === 'blocked' ? { color: 'var(--amber)' } : l.kind === 'gem' ? { color: 'var(--purple)' } : undefined}>{l.text}</span>
             </div>
           ))}
+      </div>
+      </div>
       </div>
       {unlock && <UnlockSheet reason="Pour que le bot puisse signer, le wallet reste déverrouillé" onClose={() => setUnlock(false)} onUnlocked={() => { if (!running && selected === 'live') s.startBot('live'); }} />}
     </div>

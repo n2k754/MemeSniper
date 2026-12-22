@@ -4,7 +4,7 @@ import { fmtSol, fmtUsd } from '../../core/format';
 import { EquityChart, type EquityRange } from '../components/charts';
 import { IconBell } from '../components/icons';
 import { PositionRow, TradeRow } from '../components/rows';
-import { Empty, Pct, Pnl, SectionTitle, Segmented, SourceTag, Stat } from '../components/ui';
+import { Empty, Logo, Pct, Pnl, SectionTitle, Segmented, SourceTag, Stat } from '../components/ui';
 
 export function Dashboard() {
   const s = useStore();
@@ -18,10 +18,7 @@ export function Dashboard() {
   return (
     <div className="screen">
       <div className="header">
-        <div className="logo">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#00E599" strokeWidth="2.2"><circle cx="12" cy="12" r="8" /><path d="M12 2v5M12 17v5M2 12h5M17 12h5" /><circle cx="12" cy="12" r="2" fill="#FF465C" stroke="none" /></svg>
-          MEME<span>SNIPER</span>
-        </div>
+        <Logo />
         <div className="row">
           <SourceTag source={s.market.source} />
           <button className="icon-btn" aria-label="Notifications" onClick={() => s.setNotificationsOpen(true)}>
@@ -31,6 +28,8 @@ export function Dashboard() {
         </div>
       </div>
 
+      <div className="cols">
+      <div className="colm">
       <div className="card">
         <div className="row between">
           <span className="micro">Valeur du compte · PAPER</span>
@@ -68,6 +67,8 @@ export function Dashboard() {
         </div>
       )}
 
+      </div>
+      <div className="colm">
       <SectionTitle title="Positions ouvertes" right={<button className="link" onClick={() => s.setTab('positions')}>Tout voir</button>} />
       <div className="card tight list">
         {open.length + liveOpen.length === 0 ? <Empty title="Aucune position ouverte" sub="Achetez depuis le scanner ou démarrez le bot." /> :
@@ -77,6 +78,8 @@ export function Dashboard() {
       <SectionTitle title="Derniers trades" />
       <div className="card tight list">
         {trades.length === 0 ? <Empty title="Aucun trade" /> : trades.map((t) => <TradeRow key={t.id} t={t} onClick={() => s.openToken(t.token.address)} />)}
+      </div>
+      </div>
       </div>
     </div>
   );

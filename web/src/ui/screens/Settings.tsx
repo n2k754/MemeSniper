@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { desktop } from '../../app/desktop';
 import { useStore } from '../../app/store';
 import { fmtCompact, fmtSol, fmtTime, shortAddress } from '../../core/format';
 import { defaultSettings, type LiveSettings } from '../../core/settings';
@@ -32,6 +33,8 @@ export function Settings() {
     <div className="screen">
       <div className="header"><h1>Réglages</h1></div>
 
+      <div className="cols">
+      <div className="colm">
       <SectionTitle title="Wallet · trading réel" />
       <div className={`card ${l.isEnabled ? 'live' : ''}`}>
         {!s.live.hasWallet ? (
@@ -72,20 +75,22 @@ export function Settings() {
           <NumberRow label="Impact prix max" unit="%" max={50} value={l.maxPriceImpactPercent} onChange={(v) => setLive((x) => { x.maxPriceImpactPercent = v; })} />
           <NumberRow label="Slippage" hint="100 bps = 1 %" integer min={10} max={5000} unit="bps" value={l.slippageBps} onChange={(v) => setLive((x) => { x.slippageBps = v; })} />
           <NumberRow label="Frais de priorité max" hint="1 000 000 lamports = 0.001 SOL" integer max={50_000_000} unit="lam." value={l.maxPriorityFeeLamports} onChange={(v) => setLive((x) => { x.maxPriorityFeeLamports = v; })} />
-          <NumberRow label="Durée de déverrouillage" integer min={1} max={240} unit="min" value={l.sessionMinutes} onChange={(v) => setLive((x) => { x.sessionMinutes = v; })} />
+          <NumberRow label="Durée de déverrouillage" integer min={1} max={desktop ? 1440 : 240} unit="min" value={l.sessionMinutes} onChange={(v) => setLive((x) => { x.sessionMinutes = v; })} />
           <TextRow label="RPC Solana (un RPC privé type Helius est recommandé)" value={l.rpcURL} onChange={(v) => setLive((x) => { x.rpcURL = v || defaultSettings.live.rpcURL; })} />
           <TextRow label="API Jupiter" value={l.jupiterBaseURL} onChange={(v) => setLive((x) => { x.jupiterBaseURL = v || defaultSettings.live.jupiterBaseURL; })} />
-          <TextRow label="Clé API Jupiter (optionnelle)" secret value={l.jupiterApiKey} placeholder="Aucune" onChange={(v) => setLive((x) => { x.jupiterApiKey = v; })} />
+          <TextRow label="Clé API Jupiter (recommandée, gratuite sur portal.jup.ag)" secret value={l.jupiterApiKey} placeholder="Aucune" onChange={(v) => setLive((x) => { x.jupiterApiKey = v; })} />
         </>}
       </div>
       {l.isEnabled && s.market.source !== 'dexscreener' && <div className="banner amber">Le trading réel ne fonctionne que sur les tokens réels : passez la source de données sur DexScreener.</div>}
 
+      </div>
+      <div className="colm">
       <SectionTitle title="Données de marché" />
       <Segmented value={s.settings.dataSource} onChange={(v) => s.updateSettings((x) => { x.dataSource = v; })}
         options={[{ value: 'simulated', label: 'Simulateur' }, { value: 'dexscreener', label: 'DexScreener live' }]} />
       <div className="tiny muted">{s.settings.dataSource === 'simulated'
         ? "Marché fictif généré sur l'appareil, étiqueté SIMULÉ. Parfait pour tester le bot sans risque."
-        : 'Vrais tokens Solana récents, via l’API publique DexScreener, rafraîchis toutes les 10 s. Le paper trading reste possible sur ces prix.'}</div>
+        : 'Vrais tokens Solana récents, via l’API publique DexScreener, rafraîchis toutes les 5 s (positions ouvertes : 1,5 s). Le paper trading reste possible sur ces prix.'}</div>
 
       <SectionTitle title="Exécution simulée" />
       <div className="card tight list">
@@ -119,7 +124,7 @@ export function Settings() {
         <ToggleRow label="Mode compact" on={s.settings.appearance.compact} onChange={(v) => s.updateSettings((x) => { x.appearance.compact = v; })} />
       </div>
 
-      {!standalone && (
+      {!standalone && !desktop && (
         <>
           <SectionTitle title="Installer sur l'iPhone" />
           <div className="card small col">
@@ -133,11 +138,13 @@ export function Settings() {
 
       <SectionTitle title="À propos" />
       <div className="card tiny muted col">
-        <div>MEME SNIPER · web app v1.0</div>
-        <div>Toutes les données (réglages, historique, wallet chiffré) restent dans le stockage de ce navigateur. Rien n'est envoyé à un serveur, sauf les requêtes de marché (DexScreener) et, en mode réel, vers Jupiter et votre RPC Solana.</div>
+        <div>MEME SNIPER · {desktop ? `app PC v${desktop.version}` : 'web app v1.1'}</div>
+        <div>Toutes les données (réglages, historique, wallet chiffré) restent {desktop ? 'sur ce PC' : 'dans le stockage de ce navigateur'}. Rien n'est envoyé à un serveur, sauf les requêtes de marché (DexScreener) et, en mode réel, vers Jupiter et votre RPC Solana.</div>
         <div>Les données simulées sont toujours étiquetées SIMULÉ et ne sont jamais présentées comme réelles.</div>
       </div>
 
+      </div>
+      </div>
       {sheet === 'import' && <ImportWalletSheet onClose={() => setSheet(undefined)} />}
       {sheet === 'risk' && <RiskSheet onClose={() => setSheet(undefined)} />}
       {sheet === 'unlock' && <UnlockSheet onClose={() => setSheet(undefined)} />}

@@ -60,7 +60,8 @@ export interface PricePoint {
 
 export type TradeSide = 'buy' | 'sell';
 export type TradingMode = 'paper' | 'live';
-export type TradeReason = 'manual' | 'strategyEntry' | 'takeProfit' | 'stopLoss' | 'maxHoldTime';
+export type TradeReason = 'manual' | 'strategyEntry' | 'takeProfit' | 'stopLoss' | 'maxHoldTime'
+  | 'quickProfit' | 'gemRecover' | 'gemTarget' | 'trailingStop';
 
 export const reasonTitle: Record<TradeReason, string> = {
   manual: 'Manuel',
@@ -68,6 +69,10 @@ export const reasonTitle: Record<TradeReason, string> = {
   takeProfit: 'Take profit',
   stopLoss: 'Stop loss',
   maxHoldTime: 'Durée max',
+  quickProfit: 'Vente rapide',
+  gemRecover: 'Mise récupérée',
+  gemTarget: 'Objectif gem',
+  trailingStop: 'Stop suiveur',
 };
 
 export interface Trade {
@@ -121,10 +126,23 @@ export interface Position {
   openedBy: TradeReason;
   closeReason?: TradeReason;
   signalId?: string;
+  /** Set when the bot keeps a winning position as a potential big runner instead of selling it fast. */
+  gem?: GemState;
+}
+
+export interface GemState {
+  since: number;
+  score: number;
+  /** Highest price seen since the position became a gem. */
+  peakPriceSOL: number;
+  /** The initial stake has been sold back: what remains is profit. */
+  recovered: boolean;
 }
 
 export const isOpen = (p: Position) => p.status === 'open';
 export const entryPrice = (p: Position) => (p.boughtQuantity > 0 ? p.boughtGrossSOL / p.boughtQuantity : 0);
+/** Entry price with buy fees included: below it, the position loses money. */
+export const breakEvenPrice = (p: Position) => (p.boughtQuantity > 0 ? p.totalInvestedSOL / p.boughtQuantity : 0);
 export const exitPrice = (p: Position) => (p.soldQuantity > 0 ? p.soldGrossSOL / p.soldQuantity : undefined);
 export const marketValue = (p: Position, price: number) => p.quantity * price;
 export const unrealizedPNL = (p: Position, price: number) => (isOpen(p) ? marketValue(p, price) - p.costBasisSOL : 0);

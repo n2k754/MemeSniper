@@ -41,7 +41,7 @@ export function Positions() {
       </div>
       <Segmented value={tab} onChange={setTab} options={[{ value: 'open', label: `Ouvertes (${ledger.openPositions.length})` }, { value: 'closed', label: `Fermées (${ledger.closedPositions.length})` }]} />
       {error && <div className="banner red">{error}</div>}
-      <div className="card tight list">
+      <div className="card tight list token-grid">
         {list.length === 0 ? <Empty title={tab === 'open' ? 'Aucune position ouverte' : 'Aucune position fermée'} /> :
           list.map((p) => (
             <PositionRow key={p.id} p={p} price={s.priceOf(p)} now={now} onClick={() => s.openToken(p.token.address)}

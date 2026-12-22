@@ -4,20 +4,21 @@ import { fmtPrice, fmtSignedSol, fmtSol, fmtUsdCompact, shortAddress } from '../
 import type { LedgerData } from '../core/ledger';
 import { computeMetrics, lastPrice } from '../core/metrics';
 import { PaperTradingEngine, newPortfolio, portfolioFromJSON, portfolioToJSON, type PortfolioData } from '../core/paper';
-import { mergeSettings, scannerPasses, type AppSettings } from '../core/settings';
+import { entrySize, mergeSettings, scannerPasses, type AppSettings } from '../core/settings';
 import type { MarketEvent } from '../core/simulator';
-import { evaluateStrategy, entries, exits, type StrategyEvaluation } from '../core/strategy';
+import { evaluateStrategy, entries, exits, gemKeeps, type StrategyEvaluation } from '../core/strategy';
 import type { Position, Token, Trade, TradeReason, TradingMode } from '../core/types';
 import { entryPrice, marketValue, reasonTitle, sourceBadge, startOfDay, tokenRef, uuid } from '../core/types';
 import { MarketService } from '../data/market';
 import { FEE_RESERVE_SOL } from '../wallet/guard';
 import type { VaultBlob } from '../wallet/vault';
+import { desktop } from './desktop';
 import { LiveService } from './live';
 
 export type Tab = 'home' | 'scanner' | 'sniper' | 'positions' | 'settings';
 
 export type NoticeKind =
-  | 'newToken' | 'opened' | 'closed' | 'takeProfit' | 'stopLoss' | 'botStarted' | 'botStopped' | 'dailyLimit' | 'error' | 'live';
+  | 'newToken' | 'opened' | 'closed' | 'takeProfit' | 'stopLoss' | 'botStarted' | 'botStopped' | 'dailyLimit' | 'error' | 'live' | 'gem';
 
 export interface Notice {
   id: string;
@@ -29,7 +30,7 @@ export interface Notice {
   read: boolean;
 }
 
-export type LogKind = 'info' | 'entry' | 'exit' | 'blocked' | 'error';
+export type LogKind = 'info' | 'gem' | 'entry' | 'exit' | 'blocked' | 'error';
 export interface LogEntry {
   id: string;
   at: number;
@@ -72,9 +73,14 @@ export class AppStore {
     log: [] as LogEntry[],
     lastEval: undefined as StrategyEvaluation | undefined,
     lastCycle: 0,
-    lastLiveCycle: 0,
     dailyLimitDay: 0,
+    spendCapDay: 0,
   };
+  /** One real order at a time, from quote to confirmation. */
+  private liveInFlight = false;
+  private lastBalanceTry = 0;
+  /** Failed or not-yet-profitable real sales wait until this time. */
+  private liveRetryAt = new Map<string, number>();
 
   private listeners = new Set<() => void>();
   private timer?: ReturnType<typeof setInterval>;
@@ -145,6 +151,8 @@ export class AppStore {
     this.paper.execution = this.settings.execution;
     if (this.live.checkSession() && this.bot.running && this.bot.mode === 'live')
       this.stopBot('Bot live arrêté : la session du wallet a expiré.');
+    if (this.paper.state.ledger.trackPeaks(this.prices)) this.dirtyPaper = true;
+    this.live.trackPeaks(this.prices, now);
     if (this.bot.running) this.runBotCycle(now);
     const before = this.paper.state.equityHistory.length;
     this.paper.recordEquity(this.prices, now);
@@ -195,6 +203,7 @@ export class AppStore {
 
   flush() {
     if (this.dirtyPaper) this.savePaper();
+    this.live.savePeaks();
   }
 
   updateSettings(fn: (s: AppSettings) => void) {
@@ -359,7 +368,9 @@ export class AppStore {
       this.notify('error', 'Bot non démarré', blocker);
       return;
     }
-    Object.assign(this.bot, { running: true, mode, startedAt: Date.now(), entries: 0, exits: 0, lastEval: undefined, lastLiveCycle: 0 });
+    Object.assign(this.bot, { running: true, mode, startedAt: Date.now(), entries: 0, exits: 0, lastEval: undefined });
+    this.liveRetryAt.clear();
+    desktop?.setBotRunning(true);
     this.log('info', mode === 'live' ? 'Bot démarré en LIVE (SOL réels)' : 'Bot démarré en mode paper');
     this.notify('botStarted', 'Bot sniper démarré', mode === 'live' ? `LIVE · SOL réels · wallet déverrouillé ${this.settings.live.sessionMinutes} min` : 'Mode paper · SOL virtuels');
   }
@@ -367,6 +378,7 @@ export class AppStore {
   stopBot(reason = "Arrêté par l'utilisateur") {
     if (!this.bot.running) return;
     this.bot.running = false;
+    desktop?.setBotRunning(false);
     this.log('info', reason);
     this.notify('botStopped', 'Bot sniper arrêté', reason);
   }
@@ -376,6 +388,13 @@ export class AppStore {
     this.bot.dailyLimitDay = startOfDay(now);
     this.log('blocked', 'Perte journalière max atteinte : plus de nouvelles entrées aujourd’hui');
     this.notify('dailyLimit', 'Perte journalière max atteinte', "Plus de nouvelles entrées jusqu'à demain. Les sorties continuent.");
+  }
+
+  private notifyGem(symbol: string, score: number, reasons: string[], address: string, mode: TradingMode) {
+    const c = this.settings.strategy;
+    this.log('gem', `${mode === 'live' ? 'LIVE ' : ''}GEM ${symbol} gardé (score ${score}/100) : ${reasons.slice(0, 3).join(', ')}`);
+    this.notify('gem', `Gem potentiel · ${symbol}`,
+      `Score ${score}/100. Position gardée : mise récupérée à ×${c.gemRecoverMultiple}, objectif ×${c.gemTargetMultiple}.`, address);
   }
 
   private runBotCycle(now: number) {
@@ -389,17 +408,24 @@ export class AppStore {
     this.bot.lastCycle = now;
     let traded = false;
 
+    for (const a of gemKeeps(evaluation)) {
+      const p = s.ledger.position(a.positionId);
+      if (!p) continue;
+      s.ledger.markGem(p.id, a.score, a.priceSOL, now);
+      this.dirtyPaper = true;
+      this.notifyGem(p.token.symbol, a.score, a.reasons, p.token.address, 'paper');
+    }
     for (const a of exits(evaluation)) {
       const p = s.ledger.position(a.positionId);
       if (!p) continue;
       try {
-        const t = this.paper.sellFraction(a.positionId, 1, a.priceSOL, a.reason, now);
+        const t = this.paper.sellFraction(a.positionId, a.fraction, a.priceSOL, a.reason, now);
         traded = true;
         this.bot.exits++;
         const pnl = t.realizedPNLSOL ?? 0;
         this.log('exit', `${reasonTitle[a.reason]} ${p.token.symbol} : ${fmtSignedSol(pnl)} SOL`);
-        this.notify(a.reason === 'takeProfit' ? 'takeProfit' : a.reason === 'stopLoss' ? 'stopLoss' : 'closed',
-          `${reasonTitle[a.reason]} · ${p.token.symbol}`, `Fermée à ${fmtPrice(t.fillPriceSOL)} · PNL ${fmtSignedSol(pnl)} SOL · PAPER`, p.token.address);
+        this.notify(a.reason === 'stopLoss' ? 'stopLoss' : pnl > 0 ? 'takeProfit' : 'closed',
+          `${reasonTitle[a.reason]} · ${p.token.symbol}`, `${a.fraction < 1 ? `${Math.round(a.fraction * 100)} % vendus` : 'Fermée'} à ${fmtPrice(t.fillPriceSOL)} · PNL ${fmtSignedSol(pnl)} SOL · PAPER`, p.token.address);
       } catch (e) {
         this.log('error', `Sortie ${p.token.symbol} échouée : ${(e as Error).message}`);
       }
@@ -424,55 +450,91 @@ export class AppStore {
     }
   }
 
-  /** Live cycle: one action at a time, on live data only, at least 5 s apart. */
+  /** Live cycle: one order at a time, on live data only. Sales always come before purchases. */
   private runLiveCycle(now: number) {
-    if (this.live.isBusy || now - this.bot.lastLiveCycle < 5000) return;
+    if (this.live.isBusy || this.liveInFlight) return;
     if (this.market.source !== 'dexscreener') return this.stopBot('Bot live arrêté : la source de données n’est plus live.');
     if (!this.live.isUnlocked) return this.stopBot('Bot live arrêté : wallet verrouillé.');
-    this.bot.lastLiveCycle = now;
+    if (this.live.solBalance === undefined && now - this.lastBalanceTry > 5_000) {
+      this.lastBalanceTry = now;
+      void this.live.refreshBalances(); // without a balance the bot cannot size anything
+    }
     const config = { ...this.settings.strategy, buyAmountSOL: Math.min(this.settings.strategy.buyAmountSOL, this.settings.live.maxTradeSOL) };
+    const ledger = this.live.ledger;
     const walletSOL = this.live.solBalance ?? 0;
-    const positionsValue = this.live.ledger.openPositions.reduce((s, p) => s + marketValue(p, this.prices[p.token.address] ?? entryPrice(p)), 0);
+    const positionsValue = ledger.openPositions.reduce((s, p) => s + marketValue(p, this.prices[p.token.address] ?? entryPrice(p)), 0);
+    const spendCapReached = this.live.remainingToday(now) + 1e-12 < entrySize(config);
     const evaluation = evaluateStrategy({
-      config, execution: this.settings.execution, tokens: this.market.tokens.filter((t) => t.source === 'dexscreener'), ledger: this.live.ledger,
-      availableSOL: Math.max(0, walletSOL - FEE_RESERVE_SOL), equitySOL: walletSOL + positionsValue, allowEntries: true, now,
+      config,
+      // The fast sale must cover the real network fee, not the simulated one.
+      execution: { slippagePercent: this.settings.execution.slippagePercent, feeSOL: this.live.maxNetworkFeeSOL },
+      tokens: this.market.tokens.filter((t) => t.source === 'dexscreener'), ledger,
+      availableSOL: Math.max(0, walletSOL - FEE_RESERVE_SOL), equitySOL: walletSOL + positionsValue, allowEntries: !spendCapReached, now,
     });
     this.bot.lastEval = evaluation;
     this.bot.lastCycle = now;
     this.notifyDailyLimit(evaluation, now);
+    if (spendCapReached && this.bot.spendCapDay !== startOfDay(now)) {
+      this.bot.spendCapDay = startOfDay(now);
+      const cap = fmtSol(this.settings.live.maxDailySpendSOL, 2);
+      this.log('blocked', `Plafond de dépense du jour atteint (${cap} SOL) : plus d'achats aujourd'hui, les ventes continuent`);
+      this.notify('dailyLimit', 'Plafond de dépense du jour atteint', `Le bot n'achète plus au-delà de ${cap} SOL par jour. Modifiable dans Réglages › Wallet.`);
+    }
 
-    const exit = exits(evaluation)[0];
-    if (exit) {
-      const p = this.live.ledger.position(exit.positionId);
-      if (!p) return;
-      void (async () => {
+    for (const g of gemKeeps(evaluation)) {
+      const p = ledger.position(g.positionId);
+      if (!p) continue;
+      this.live.markGem(p.id, g.score, g.priceSOL, now);
+      this.notifyGem(p.token.symbol, g.score, g.reasons, p.token.address, 'live');
+    }
+
+    const exit = exits(evaluation).find((x) => now >= (this.liveRetryAt.get(x.positionId) ?? 0));
+    const p = exit && ledger.position(exit.positionId);
+    if (exit && p) {
+      void this.runLiveOrder(async () => {
         try {
-          const preview = await this.live.prepareSell(p, 1, exit.priceSOL, true);
+          const preview = await this.live.prepareSell(p, exit.fraction, exit.priceSOL, true);
+          if (!this.bot.running) return;
+          // The feed can lag behind the pool: only a quote that really pays counts as a profit.
+          if (exit.reason === 'quickProfit' && this.live.quotedProfitSOL(p, preview) <= 0) {
+            this.liveRetryAt.set(p.id, Date.now() + 2_000);
+            return;
+          }
           const t = await this.liveExecute(preview, exit.reason);
           this.bot.exits++;
           this.log('exit', `LIVE ${reasonTitle[exit.reason]} ${p.token.symbol} : ${fmtSignedSol(t.realizedPNLSOL ?? 0, 4)} SOL`);
         } catch (e) {
+          this.liveRetryAt.set(p.id, Date.now() + 5_000);
           this.log('error', `LIVE sortie ${p.token.symbol} échouée : ${(e as Error).message}`);
         }
-        this.emit();
-      })();
+      });
       return;
     }
     const entry = entries(evaluation)[0];
     const token = entry && this.market.token(entry.token.address);
     if (entry && token) {
       this.live.markProcessed(entry.signalId); // never retried, even if it fails
-      void (async () => {
+      void this.runLiveOrder(async () => {
         try {
           const preview = await this.live.prepareBuy(token, entry.amountSOL, true);
+          if (!this.bot.running) return;
           await this.liveExecute(preview, 'strategyEntry');
           this.bot.entries++;
           this.log('entry', `LIVE achat ${token.symbol} pour ${fmtSol(entry.amountSOL, 4)} SOL`);
         } catch (e) {
           this.log('error', `LIVE entrée ${token.symbol} échouée : ${(e as Error).message}`);
         }
-        this.emit();
-      })();
+      });
+    }
+  }
+
+  private async runLiveOrder(order: () => Promise<void>) {
+    this.liveInFlight = true;
+    try {
+      await order();
+    } finally {
+      this.liveInFlight = false;
+      this.emit();
     }
   }
 }

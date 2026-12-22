@@ -1,5 +1,5 @@
 import { PositionLedger, TradingError, type LedgerData } from '../core/ledger';
-import type { LiveSettings } from '../core/settings';
+import { defaultSettings, type LiveSettings } from '../core/settings';
 import type { Position, Token, TokenRef, Trade, TradeReason } from '../core/types';
 import { startOfDay, tokenRef } from '../core/types';
 import { WSOL_MINT } from '../data/dexscreener';
@@ -49,6 +49,8 @@ export class LiveService {
   balanceError?: string;
   isBusy = false;
   status?: string;
+  private peaksDirty = false;
+  private lastPeakSave = 0;
 
   constructor(
     private settings: () => LiveSettings,
@@ -94,7 +96,9 @@ export class LiveService {
   jupiter() {
     const s = this.settings();
     if (!/^https:\/\//.test(s.jupiterBaseURL)) throw new LiveError(`URL Jupiter invalide (https requis) : ${s.jupiterBaseURL}`);
-    return new JupiterClient(s.jupiterBaseURL, s.jupiterApiKey);
+    // The keyless host has no use for a key: with one, use the main API and its own rate limit.
+    const base = s.jupiterApiKey && s.jupiterBaseURL === defaultSettings.live.jupiterBaseURL ? 'https://api.jup.ag/swap/v1' : s.jupiterBaseURL;
+    return new JupiterClient(base, s.jupiterApiKey);
   }
 
   // Wallet
@@ -167,6 +171,38 @@ export class LiveService {
     this.save();
   }
 
+  /** Raises the peak of open gems. Saved at most every 5 s, since prices move constantly. */
+  trackPeaks(prices: Record<string, number>, now: number) {
+    if (this.ledger.trackPeaks(prices)) this.peaksDirty = true;
+    if (!this.peaksDirty || now - this.lastPeakSave < 5_000) return;
+    this.savePeaks(now);
+  }
+
+  savePeaks(now = Date.now()) {
+    if (!this.peaksDirty) return;
+    this.peaksDirty = false;
+    this.lastPeakSave = now;
+    this.save();
+  }
+
+  markGem(positionId: string, score: number, priceSOL: number, at: number) {
+    this.ledger.markGem(positionId, score, priceSOL, at);
+    this.save();
+  }
+
+  /** What a sale of `fraction` would really earn at the quoted price, worst-case priority fee included. */
+  quotedProfitSOL(position: Position, preview: LiveOrderPreview, fraction = 1) {
+    return previewOutput(preview) - this.maxNetworkFeeSOL - position.costBasisSOL * fraction;
+  }
+
+  get maxNetworkFeeSOL() {
+    return (this.settings().maxPriorityFeeLamports + 5_000) / 1e9;
+  }
+
+  remainingToday(now = Date.now()) {
+    return Math.max(0, this.settings().maxDailySpendSOL - this.spentToday(now));
+  }
+
   // Prepare
 
   async prepareBuy(token: Token, amountSOL: number, byBot: boolean): Promise<LiveOrderPreview> {
@@ -175,8 +211,10 @@ export class LiveService {
       token, amountSOL, settings: this.settings(), hasWallet: this.hasWallet, walletSOL: this.solBalance ?? 0, spentTodaySOL: this.spentToday(), byBot,
     });
     if (why) throw new LiveError(why);
-    const decimals = await this.rpc().tokenDecimals(token.address);
-    const quote = await this.jupiter().quote(WSOL_MINT, token.address, solToLamports(amountSOL), this.settings().slippageBps);
+    const [decimals, quote] = await Promise.all([
+      this.rpc().tokenDecimals(token.address),
+      this.jupiter().quote(WSOL_MINT, token.address, solToLamports(amountSOL), this.settings().slippageBps),
+    ]);
     const bad = checkQuote(quote, this.settings());
     if (bad) throw new LiveError(bad);
     return {
@@ -231,10 +269,11 @@ export class LiveService {
         const bad = checkQuote(order.quote, this.settings());
         if (bad) throw new LiveError(bad);
       }
-      this.set('Lecture des soldes…');
-      const before = await this.balances(rpc, owner, order.token.address);
       this.set('Construction du swap…');
-      const unsigned = await jup.swapTransaction(order.quote, owner, this.settings().maxPriorityFeeLamports);
+      const [before, unsigned] = await Promise.all([
+        this.balances(rpc, owner, order.token.address),
+        jup.swapTransaction(order.quote, owner, this.settings().maxPriorityFeeLamports),
+      ]);
       const tx = WireTransaction.fromBase64(unsigned);
       if (!tx.feePayer.every((b, i) => b === session.keypair.publicKey[i]))
         throw new LiveError("La transaction n'est pas payée par votre wallet : signature refusée.");

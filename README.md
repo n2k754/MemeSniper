@@ -1,9 +1,26 @@
 # MEME SNIPER
 
-Scanner et bot sniper de memecoins Solana, en deux versions :
+Scanner et bot sniper de memecoins Solana, en trois versions :
 
+- **App PC Windows** (`desktop/`) : la web app dans sa propre fenêtre, avec un affichage grand écran. Le bot garde son rythme même fenêtre réduite.
 - **Web app pour iPhone** (`web/`) : s'installe depuis Safari sur l'écran d'accueil, sans Mac ni App Store. Elle est publiée automatiquement sur GitHub Pages.
 - **App iOS native** (`MemeSniper/`) : SwiftUI, elle doit être compilée avec Xcode.
+
+## App PC (Windows)
+
+**Installer :** téléchargez [`MemeSniper-Setup.exe`](https://github.com/n2k754/MemeSniper/releases/latest/download/MemeSniper-Setup.exe) et ouvrez-le. `MemeSniper-Portable.exe` se lance sans installation. L'app n'est pas signée : Windows affiche « Windows a protégé votre ordinateur », cliquez sur **Informations complémentaires → Exécuter quand même**.
+
+Les données du PC et de l'iPhone sont séparées : réglages, historique et wallet ne se synchronisent pas.
+
+**Développement :** `cd web && npm ci && npm run build`, puis `cd ../desktop && npm ci && npm start`. L'installeur est fabriqué sur Windows par `.github/workflows/desktop.yml`.
+
+## Stratégie du bot
+
+- **Vente rapide :** le bot vend tout dès que le bénéfice **net** (frais et slippage déduits) atteint 4 %. Stop loss à 12 %, durée max de 15 min. En réel, la vente ne part que si la quote Jupiter est vraiment bénéficiaire.
+- **Gems :** au moment de vendre, un token dont le score atteint 75/100 est gardé (2 au maximum). La mise est récupérée à ×2, puis un stop suiveur de 35 % protège le reste jusqu'à l'objectif ×100. Le score mesure l'activité du moment, il ne prédit rien.
+- **Positions manuelles :** elles gardent le take profit et le stop loss classiques.
+
+Tout se règle dans l'onglet SNIPER.
 
 ## Web app (iPhone, sans Mac)
 
@@ -24,7 +41,7 @@ Fonctionnalités : 5 onglets (HOME, SCANNER, SNIPER, POSITIONS, SETTINGS), march
 cd web
 npm install
 npm run dev        # serveur local
-npm test           # 51 tests unitaires (comptabilité, stratégie, crypto : vecteurs BIP-39, SLIP-0010, RFC 8032)
+npm test           # 60 tests unitaires (comptabilité, stratégie, crypto : vecteurs BIP-39, SLIP-0010, RFC 8032)
 npm run build      # build de production dans web/dist
 node e2e/smoke.cjs http://localhost:4173/ screenshots   # parcours complet sur iPhone émulé (après `npx vite preview`)
 node e2e/live.cjs  http://localhost:4173/ screenshots   # trading réel de bout en bout contre Jupiter/RPC simulés

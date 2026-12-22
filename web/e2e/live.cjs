@@ -25,6 +25,8 @@ const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers
     return base64.encode(Uint8Array.from(b));
   };
   let lastQuote;
+  // The DexScreener price and the price Jupiter really pays can differ.
+  const price = { feed: 1, quote: 1 };
 
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch();
@@ -44,7 +46,7 @@ const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers
       txns: { m5: { buys: 50, sells: 20 }, h24: { buys: 900, sells: 500 } }, marketCap: 400_000, pairCreatedAt: Date.now() - 20 * 60_000,
     });
     if (url.includes(WSOL)) return json(route, [pair(WSOL, 'USDC', '200', '200', 5e7)]);
-    return json(route, [pair(MINT, WSOL, '0.0002', '0.000001', 60_000)]);
+    return json(route, [pair(MINT, WSOL, String(0.0002 * price.feed), String(0.000001 * price.feed), 60_000)]);
   });
 
   await page.route((u) => u.hostname === 'lite-api.jup.ag', async (route) => {
@@ -54,7 +56,7 @@ const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers
     if (url.pathname.endsWith('/quote')) {
       const amount = BigInt(url.searchParams.get('amount'));
       const buy = url.searchParams.get('inputMint') === WSOL;
-      const out = buy ? amount * 1_000_000n / 1_000n : amount / 1_000n; // 1e-6 SOL per token, 6 decimals
+      const out = buy ? amount * 1_000_000n / 1_000n : (amount * BigInt(Math.round(price.quote * 1000))) / 1_000_000n; // 1e-6 SOL per token, 6 decimals
       lastQuote = { inputMint: url.searchParams.get('inputMint'), outputMint: url.searchParams.get('outputMint'), inAmount: String(amount), outAmount: String(out),
         otherAmountThreshold: String(out * 97n / 100n), swapMode: 'ExactIn', slippageBps: Number(url.searchParams.get('slippageBps')), priceImpactPct: '0.004', routePlan: [] };
       return json(route, lastQuote);
@@ -171,8 +173,19 @@ const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers
   if (!botLedger.processedSignalIds.includes('entry:' + MINT)) throw new Error('signal not marked processed');
   await page.waitForTimeout(6500);
   if (chain.sent.length !== 3) throw new Error('bot re-entered the same signal');
-  await page.getByRole('button', { name: 'Arrêter le bot' }).click();
   step('live bot: needs its own permission, buys capped at 0.1 SOL, never re-enters the same signal');
+
+  // Fast sale: the feed shows +15 % but the pool does not pay it yet, so nothing is sold.
+  price.feed = 1.15;
+  await page.waitForTimeout(5000);
+  if (chain.sent.length !== 3) throw new Error('sold on a feed price the quote did not confirm');
+  price.quote = 1.15;
+  await page.waitForSelector('text=/LIVE Vente rapide TEST/', { timeout: 15000 });
+  const sold = JSON.parse(await page.evaluate(() => localStorage.getItem('ms.live'))).trades[3];
+  if (sold.reason !== 'quickProfit' || !(sold.realizedPNLSOL > 0) || chain.units !== 0n) throw new Error('fast sale wrong: ' + JSON.stringify(sold));
+  await page.screenshot({ path: `${OUT}/live-5-quick-sale.png` });
+  await page.getByRole('button', { name: 'Arrêter le bot' }).click();
+  step(`live bot: sells at once when the quote really pays, +${sold.realizedPNLSOL.toFixed(4)} SOL, and not before`);
 
   console.log(errors.length ? 'PAGE ERRORS:\n' + errors.join('\n') : 'no page errors');
   await browser.close();

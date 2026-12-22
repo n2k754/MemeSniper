@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../../app/store';
+import { assessGem } from '../../core/gem';
 import { scannerPasses, type TokenSort } from '../../core/settings';
 import type { Token } from '../../core/types';
 import { IconFilter, IconSearch } from '../components/icons';
@@ -55,6 +56,9 @@ export function Scanner() {
     [s.version], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
+  const strat = s.settings.strategy;
+  const isGem = (t: Token) => strat.gemEnabled && assessGem(t, now).score >= strat.gemMinScore;
+
   const sc = s.settings.scanner;
   const filtersActive = sc.minLiquidityUSD > 0 || sc.minVolumeUSD > 0 || sc.maxTokenAgeMinutes > 0;
   let list: Token[];
@@ -89,13 +93,13 @@ export function Scanner() {
       {live && s.market.lastError && <div className="banner red">{s.market.lastError}</div>}
       <div className="row between tiny muted">
         <span>{remote ? `${list.length} résultats DexScreener` : `${list.length} tokens${filtersActive ? ' (filtrés)' : ''}`}</span>
-        <span>{searching || s.market.isLoading ? <span className="spinner" /> : live ? 'actualisé toutes les 10 s' : 'marché simulé, 1 tick/s'}</span>
+        <span>{searching || s.market.isLoading ? <span className="spinner" /> : live ? 'actualisé toutes les 5 s' : 'marché simulé, 1 tick/s'}</span>
       </div>
-      <div className="card tight list">
+      <div className="card tight list token-grid">
         {list.length === 0 ? (
           <Empty title={live && s.market.tokens.length === 0 && !s.market.lastError ? 'Chargement des données live…' : 'Aucun token'} sub={filtersActive ? 'Assouplissez les filtres.' : undefined} />
         ) : (
-          list.slice(0, 120).map((t) => <TokenRow key={t.address} token={t} now={now} held={held.has(t.address)} onClick={() => (remote ? s.openSearchResult(t) : s.openToken(t.address))} />)
+          list.slice(0, 120).map((t) => <TokenRow key={t.address} token={t} now={now} held={held.has(t.address)} gem={isGem(t)} onClick={() => (remote ? s.openSearchResult(t) : s.openToken(t.address))} />)
         )}
       </div>
 

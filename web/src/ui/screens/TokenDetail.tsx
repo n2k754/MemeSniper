@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { LiveOrderPreview } from '../../app/live';
 import { useStore } from '../../app/store';
 import { fmtAge, fmtCompact, fmtPrice, fmtSol, fmtUsdCompact } from '../../core/format';
+import { assessGem } from '../../core/gem';
 import { overallRisk, riskIndicators } from '../../core/risk';
 import type { Position, Token, TradingMode } from '../../core/types';
 import { entryPrice, unrealizedPNL, unrealizedPNLPercent } from '../../core/types';
@@ -60,6 +61,7 @@ export function TokenDetail({ address, onClose }: { address: string; onClose: ()
             <Stat label="Volume 5m" value={fmtUsdCompact(token.volume5mUSD)} />
             <Stat label="Txns 5m" value={<><span className="up">{token.txns5m.buys}</span>/<span className="down">{token.txns5m.sells}</span></>} />
           </div>
+          <GemCard token={token} now={now} />
           <div className="card tight">
             <div className="row between" style={{ padding: '10px var(--pad)' }}>
               <span className="micro">Indicateurs de risque</span>
@@ -91,6 +93,23 @@ export function TokenDetail({ address, onClose }: { address: string; onClose: ()
         {token?.source === 'simulated' && <div className="tiny muted" style={{ marginTop: 6 }}>Token fictif généré par le simulateur : il n'existe pas sur la blockchain.</div>}
       </div>
     </Sheet>
+  );
+}
+
+function GemCard({ token, now }: { token: Token; now: number }) {
+  const c = useStore().settings.strategy;
+  const g = assessGem(token, now);
+  const isGem = !g.veto && g.score >= c.gemMinScore;
+  return (
+    <div className="card">
+      <div className="row between">
+        <span className="micro">Potentiel gem</span>
+        <span className={`tag ${isGem ? 'purple' : 'gray'}`}>{g.score}/100</span>
+      </div>
+      <div className="tiny muted" style={{ marginTop: 6 }}>
+        {g.veto ? `Exclu : ${g.veto}.` : g.reasons.length ? `${g.reasons.join(' · ')}.` : 'Aucun signal fort.'} Indice calculé sur l'activité du moment, pas une prédiction.
+      </div>
+    </div>
   );
 }
 
