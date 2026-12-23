@@ -20,7 +20,7 @@ L'accueil est un cockpit autour d'une sculpture de particules :
 
 - **Formes :** tore, envol, vague, strates, essaim, galaxie, sphère, hélice, et « Marché », qui dessine la vraie courbe du token en cours.
 - **Style :** 6 palettes ou 3 couleurs au choix, ronds, pixels, anneaux ou éclats, nombre, taille, vitesse, agitation, lueur.
-- **Souris ou doigt :** tourner, attraper, repousser, attirer, tourbillon, déplacer. La molette zoome.
+- **Souris ou doigt :** tourner, attraper, repousser, attirer, tourbillon, déplacer. La molette ou deux doigts zooment.
 - **Résultats :** chaque vente s'affiche en grand, les pertes en rouge. Les chiffres viennent du registre des trades, et le mode PAPER est toujours indiqué.
 
 L'ancien tableau de bord reste disponible dans **Personnaliser → Ancien tableau de bord**.
@@ -44,7 +44,7 @@ Fonctionnalités : 5 onglets (HOME, SCANNER, SNIPER, POSITIONS, SETTINGS), march
 - **Stockage :** la clé est chiffrée sur l'appareil (PBKDF2-SHA256 600 000 tours, puis AES-256-GCM) avec un mot de passe choisi par l'utilisateur. Elle n'est jamais envoyée à un serveur.
 - **Déverrouillage :** le mot de passe déverrouille le wallet pour une durée limitée (30 min par défaut).
 - **Garde-fous :** les mêmes que l'app iOS. Plafond par trade et plafond journalier, réserve de frais, impact prix maximal, tokens simulés refusés. L'app vérifie aussi que c'est bien votre wallet qui paie la transaction, puis enregistre le trade à partir des soldes mesurés. Le bot n'agit en réel qu'avec une autorisation séparée.
-- **Limites par rapport à l'app native :** pas de Face ID ni de Keychain, la sécurité repose sur le mot de passe. Sur iPhone, le bot ne tourne que lorsque l'app est ouverte à l'écran.
+- **Limites par rapport à l'app native :** pas de Face ID ni de Keychain, la sécurité repose sur le mot de passe. Sur iPhone, le bot ne tourne que lorsque l'app est ouverte à l'écran : l'app garde l'écran allumé pendant ce temps, et signale au retour toute pause du bot.
 
 **Développement :**
 
@@ -56,6 +56,7 @@ npm test           # 75 tests unitaires (comptabilité, stratégie, crypto : vec
 npm run build      # build de production dans web/dist
 node e2e/smoke.cjs http://localhost:4173/ screenshots   # parcours complet sur iPhone émulé (après `npx vite preview`)
 node e2e/cockpit.cjs http://localhost:4173/ screenshots # tableau de bord à particules, PC et iPhone
+node e2e/iphone.cjs http://localhost:4173/ screenshots  # 3 tailles d'iPhone, zoom à deux doigts, écran maintenu allumé
 node e2e/live.cjs  http://localhost:4173/ screenshots   # trading réel de bout en bout contre Jupiter/RPC simulés
 ```
 

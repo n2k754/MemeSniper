@@ -1,7 +1,7 @@
 {
   "name": "memesniper-pc",
   "productName": "MemeSniper",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "MemeSniper pour PC : scanner et bot sniper de memecoins Solana",
   "author": "MemeSniper",
   "private": true,

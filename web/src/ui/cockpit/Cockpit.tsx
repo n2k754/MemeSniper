@@ -228,6 +228,43 @@ export function Cockpit() {
     const r = canvas.current!.getBoundingClientRect();
     return [e.clientX - r.left, e.clientY - r.top] as const;
   };
+  // Two fingers zoom. The first finger stops acting on the particles meanwhile.
+  const fingers = useRef(new Map<number, readonly [number, number]>());
+  const spread = useRef(0);
+  const span = () => {
+    const [a, b] = [...fingers.current.values()];
+    return Math.max(20, Math.hypot(a[0] - b[0], a[1] - b[1]));
+  };
+  const down = (e: RPointerEvent) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const p = at(e);
+    fingers.current.set(e.pointerId, p);
+    if (fingers.current.size === 2) {
+      engine.current?.pointerLeave();
+      spread.current = span();
+    } else if (fingers.current.size === 1) engine.current?.pointerDown(...p);
+  };
+  const move = (e: RPointerEvent) => {
+    const p = at(e);
+    if (fingers.current.has(e.pointerId)) fingers.current.set(e.pointerId, p);
+    if (!spread.current) return engine.current?.pointerMove(...p);
+    if (fingers.current.size < 2 || !engine.current) return;
+    const now = span();
+    const look = engine.current.look;
+    look.zoom = Math.min(2.5, Math.max(0.4, (look.zoom * now) / spread.current));
+    spread.current = now;
+  };
+  const up = (e: RPointerEvent) => {
+    fingers.current.delete(e.pointerId);
+    if (spread.current) {
+      if (fingers.current.size) return;
+      spread.current = 0;
+      const zoom = Math.round((engine.current?.look.zoom ?? v.zoom) * 100) / 100;
+      set((x) => { x.zoom = zoom; });
+    } else release();
+    // A finger leaves no pointer behind, unlike a mouse.
+    if (e.pointerType !== 'mouse') engine.current?.pointerLeave();
+  };
   const release = () => {
     const e = engine.current;
     if (!e) return;
@@ -262,8 +299,8 @@ export function Cockpit() {
         {s.market.source === 'simulated' && <span className="ck-flag soft">Marché simulé</span>}
         <div className="ck-kpi big"><span>Compte</span><b>{equity === undefined ? '—' : money(equity)}</b></div>
         <div className="ck-kpi"><span>{live ? 'Réalisé aujourd’hui' : 'Aujourd’hui'}</span><b className={today > 1e-9 ? 'up' : today < -1e-9 ? 'down' : ''}>{money(today, true)}</b></div>
-        <div className="ck-kpi"><span>Réussite</span><b>{winRate === undefined ? '—' : `${winRate.toFixed(1)} %`}</b></div>
-        <div className="ck-kpi"><span>Gains de suite</span><b>{winStreak(closed)}</b></div>
+        <div className="ck-kpi minor"><span>Réussite</span><b>{winRate === undefined ? '—' : `${winRate.toFixed(1)} %`}</b></div>
+        <div className="ck-kpi minor"><span>Gains de suite</span><b>{winStreak(closed)}</b></div>
         <div className="ck-top-end">
           {hasLive && !s.bot.running && (
             <div className="ck-switch">
@@ -282,10 +319,8 @@ export function Cockpit() {
 
       <section className="ck-stage">
         <canvas ref={canvas} className={`tool-${tool.id}`} aria-label="Sculpture de particules"
-          onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); engine.current?.pointerDown(...at(e)); }}
-          onPointerMove={(e) => engine.current?.pointerMove(...at(e))}
-          onPointerUp={release} onPointerCancel={release}
-          onPointerLeave={() => engine.current?.pointerLeave()} />
+          onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
+          onPointerLeave={(e) => e.pointerType === 'mouse' && engine.current?.pointerLeave()} />
         {glError && <div className="ck-nogl">Les particules ne peuvent pas s'afficher sur cet appareil ({glError}). Le reste du tableau de bord fonctionne.</div>}
 
         <svg className="ck-lines" aria-hidden="true">
@@ -311,7 +346,7 @@ export function Cockpit() {
           {shapes.map((x) => <button key={x.id} className={x.id === v.shape ? 'on' : ''} onClick={() => set((y) => { y.shape = x.id; })}>{x.label}</button>)}
         </div>
         <div className="ck-actions">
-          <button className={custom ? 'on' : ''} onClick={() => setCustom(!custom)}>Personnaliser</button>
+          <button className={custom ? 'on' : ''} onClick={(e) => { e.currentTarget.closest('.ck')?.scrollTo(0, 0); setCustom(!custom); }}>Personnaliser</button>
           <button className={v.auto ? 'on' : ''} onClick={() => set((x) => { x.auto = !x.auto; })}>Auto</button>
           <button className={v.sound ? 'on' : ''} onClick={() => { if (!v.sound) playResult(true); set((x) => { x.sound = !x.sound; }); }}>Son</button>
           <button className={paused ? 'on' : ''} onClick={() => setPaused(!paused)}>Pause</button>

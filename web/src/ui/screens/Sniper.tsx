@@ -1,3 +1,4 @@
+import { screenAwake } from '../../app/awake';
 import { useState } from 'react';
 import { desktop } from '../../app/desktop';
 import { useStore } from '../../app/store';
@@ -66,7 +67,7 @@ export function Sniper() {
         <Stat label="Éligibles" value={ev ? ev.eligibleCount : '—'} />
       </div>
       {ev && <div className="tiny muted center">Dernier cycle {fmtTime(s.bot.lastCycle)} · {ev.actions.length} action(s){ev.dailyLossLimitReached ? ' · PERTE JOURNALIÈRE MAX ATTEINTE' : ''}</div>}
-      <div className="tiny muted">La vente rapide ne concerne que les achats du bot. Vos positions manuelles du même mode suivent les sorties classiques. Arrêter le bot ne ferme aucune position, et plus rien ne la surveille. {desktop ? "Vous pouvez réduire la fenêtre : le bot continue tant que l'app est ouverte et que le PC est allumé." : "Sur iPhone, le bot ne tourne que lorsque l'app est ouverte à l'écran."}</div>
+      <div className="tiny muted">La vente rapide ne concerne que les achats du bot. Vos positions manuelles du même mode suivent les sorties classiques. Arrêter le bot ne ferme aucune position, et plus rien ne la surveille. {desktop ? "Vous pouvez réduire la fenêtre : le bot continue tant que l'app est ouverte et que le PC est allumé." : `Sur iPhone, le bot ne tourne que lorsque l'app est ouverte à l'écran. ${screenAwake.supported ? "L'app demande à l'iPhone de garder l'écran allumé tant qu'il tourne : pensez à le brancher. Si l'écran s'éteint quand même, réglez Verrouillage automatique sur Jamais." : "Votre version d'iOS ne permet pas de garder l'écran allumé : réglez Verrouillage automatique sur Jamais."}`}</div>
 
       <SectionTitle title="Préréglages" />
       <div className="grid3">

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { makeDemoState } from '../core/demo';
-import { fmtPrice, fmtSignedSol, fmtSol, fmtUsdCompact, shortAddress } from '../core/format';
+import { fmtDuration, fmtPrice, fmtSignedSol, fmtSol, fmtUsdCompact, shortAddress } from '../core/format';
 import type { LedgerData } from '../core/ledger';
 import { computeMetrics, lastPrice } from '../core/metrics';
 import { PaperTradingEngine, newPortfolio, portfolioFromJSON, portfolioToJSON, type PortfolioData } from '../core/paper';
@@ -12,6 +12,7 @@ import { entryPrice, marketValue, reasonTitle, sourceBadge, startOfDay, tokenRef
 import { MarketService } from '../data/market';
 import { FEE_RESERVE_SOL } from '../wallet/guard';
 import type { VaultBlob } from '../wallet/vault';
+import { screenAwake } from './awake';
 import { desktop } from './desktop';
 import { LiveService } from './live';
 
@@ -80,6 +81,7 @@ export class AppStore {
   private liveInFlight = false;
   private lastBalanceTry = 0;
   /** Failed or not-yet-profitable real sales wait until this time. */
+  private lastTick = 0;
   private liveRetryAt = new Map<string, number>();
 
   private listeners = new Set<() => void>();
@@ -153,6 +155,9 @@ export class AppStore {
   }
 
   tick(now = Date.now()) {
+    const away = this.lastTick ? now - this.lastTick : 0;
+    this.lastTick = now;
+    if (this.bot.running && away > 20_000) this.reportPause(away);
     this.market.tick(now);
     this.paper.execution = this.settings.execution;
     if (this.live.checkSession() && this.bot.running && this.bot.mode === 'live')
@@ -165,6 +170,14 @@ export class AppStore {
     if (this.paper.state.equityHistory.length !== before) this.dirtyPaper = true;
     if (this.dirtyPaper && now - this.lastPaperSave > 3000) this.savePaper();
     this.emit();
+  }
+
+  /** The system froze the app (iPhone locked, PC asleep): nothing was watched meanwhile, so say it. */
+  private reportPause(ms: number) {
+    const n = (this.bot.mode === 'live' ? this.live.ledger : this.paper.state.ledger).openPositions.length;
+    const text = `Le bot était en pause pendant ${fmtDuration(ms)} : ${n ? `${n} position${n > 1 ? 's' : ''} sans surveillance` : 'aucune position ouverte'}.`;
+    this.log('blocked', text);
+    this.notify('error', 'Bot en pause pendant votre absence', text);
   }
 
   get prices() {
@@ -378,6 +391,7 @@ export class AppStore {
     Object.assign(this.bot, { running: true, mode, startedAt: Date.now(), entries: 0, exits: 0, lastEval: undefined });
     this.liveRetryAt.clear();
     desktop?.setBotRunning(true);
+    if (!desktop) screenAwake.set(true);
     this.log('info', mode === 'live' ? 'Bot démarré en LIVE (SOL réels)' : 'Bot démarré en mode paper');
     this.notify('botStarted', 'Bot sniper démarré', mode === 'live' ? `LIVE · SOL réels · wallet déverrouillé ${this.settings.live.sessionMinutes} min` : 'Mode paper · SOL virtuels');
   }
@@ -386,6 +400,7 @@ export class AppStore {
     if (!this.bot.running) return;
     this.bot.running = false;
     desktop?.setBotRunning(false);
+    screenAwake.set(false);
     this.log('info', reason);
     this.notify('botStopped', 'Bot sniper arrêté', reason);
   }
