@@ -33,7 +33,9 @@ export function parseQuote(raw: unknown): JupiterQuote {
 }
 
 /** One allowance for everything asked from Jupiter: 5 requests per 10 s without a key (measured on their headers). */
-export const jupiterGate = new RateGate(5, 10_000, 2);
+export const jupiterGate = new RateGate(5, 10_000, 4);
+/** A free key allows 60 requests per minute, counted apart from the keyless ones: orders then share with nobody. */
+export const keyedGate = new RateGate(55, 60_000);
 
 /** Jupiter Swap API v1: builds unsigned swap transactions. Signing happens on this device. */
 export class JupiterClient {
@@ -41,6 +43,15 @@ export class JupiterClient {
 
   private get headers(): Record<string, string> {
     return this.apiKey ? { 'x-api-key': this.apiKey } : {};
+  }
+
+  private get gate() {
+    return this.apiKey ? keyedGate : jupiterGate;
+  }
+
+  /** A request would leave at once. */
+  get isFree() {
+    return this.gate.nextIn() === 0;
   }
 
   private url(path: string) {
@@ -52,13 +63,13 @@ export class JupiterClient {
     const q = new URLSearchParams({
       inputMint, outputMint, amount: amount.toString(), slippageBps: String(slippageBps), restrictIntermediateTokens: 'true',
     });
-    await jupiterGate.take();
+    await this.gate.take();
     return parseQuote(await getJSON(this.fetcher, `${this.url('quote')}?${q}`, this.headers));
   }
 
   /** Unsigned transaction for `quote`, paid and signed by `userPublicKey`. Building one sends nothing, so it may be repeated. */
   async swapTransaction(quote: JupiterQuote, userPublicKey: string, maxPriorityFeeLamports: number): Promise<{ base64: string; lastValidBlockHeight?: number }> {
-    await jupiterGate.take();
+    await this.gate.take();
     const r = await withRetry(() => postJSON<{ swapTransaction: string; lastValidBlockHeight?: number }>(this.fetcher, this.url('swap'), {
       quoteResponse: quote.raw,
       userPublicKey,

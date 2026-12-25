@@ -1,7 +1,8 @@
 import { MarketSimulator, type MarketEvent } from '../core/simulator';
 import type { DataSource, PricePoint, Token } from '../core/types';
 import { isValidSolanaAddress } from '../wallet/keypair';
-import { DexScreenerClient, tokensFromPairs } from './dexscreener';
+import { DexScreenerClient, tokensFromPairs, type DexPair } from './dexscreener';
+import { Batcher } from './workers';
 
 /** Discovery of new tokens and refresh of the whole list. */
 const LIVE_POLL_MS = 5_000;
@@ -13,6 +14,12 @@ const MAX_LIVE_HISTORY = 2_000;
 const SUGGESTED_TTL_MS = 20 * 60_000;
 const MAX_SUGGESTED = 90;
 const MAX_LIVE_TOKENS = 150;
+/** A price read in the pool itself beats DexScreener's for this long. */
+const POOL_PRICE_MS = 15_000;
+/** Heard this recently, a price is the real one. */
+const REAL_PRICE_MS = 5_000;
+/** While listening without a break, no news means no trade: the last price still stands, up to this long. */
+const STANDING_PRICE_MS = 60_000;
 
 /**
  * One source of market data, two providers: the simulator (ticked every second, every token labeled
@@ -38,10 +45,23 @@ export class MarketService {
   private pinnedBusy = false;
   private lastPinnedOk = 0;
   private dex = new DexScreenerClient();
+  private loads = new Batcher<string, DexPair[]>(async (keys) => {
+    const out = new Map<string, DexPair[]>();
+    for (const p of await this.dex.pairs(keys)) out.set(p.baseToken.address, [...(out.get(p.baseToken.address) ?? []), p]);
+    return out;
+  }, 30);
+  private solLoad?: Promise<number>;
+  private poolPrices = new Map<string, { priceSOL: number; at: number; keepMs: number }>();
 
   pinned: () => Set<string> = () => new Set();
   onEvents: (e: MarketEvent[]) => void = () => {};
   onChange: () => void = () => {};
+  /** Since when the trades of this token are all heard, if they are. */
+  hearingSince: (address: string) => number | undefined = () => undefined;
+  /** The pool that just opened for this token, while it is followed directly. */
+  freshPool: (address: string) => string | undefined = () => undefined;
+  /** A market site now lists that pool: it takes over. */
+  onListed: (address: string, t: Token) => void = () => {};
   /** Completes a real token with what is known about it, before anyone sees it. */
   decorate: (t: Token) => void = () => {};
 
@@ -56,6 +76,7 @@ export class MarketService {
     this.lastError = undefined;
     this.tokens = [];
     this.prices = {};
+    this.poolPrices.clear();
     this.lastPoll = 0;
     this.lastUpdate = undefined;
     if (next === 'simulated') this.publishSimulated(Date.now());
@@ -85,6 +106,98 @@ export class MarketService {
     for (const a of addresses) if (isValidSolanaAddress(a)) this.suggested.set(a, Math.max(now, this.suggested.get(a) ?? 0));
     // The most recently suggested stay.
     if (this.suggested.size > MAX_SUGGESTED) this.suggested = new Map([...this.suggested].sort((a, b) => b[1] - a[1]).slice(0, MAX_SUGGESTED));
+  }
+
+  /** Market data of one token now, without waiting for the next refresh. undefined = no market lists it yet. */
+  async load(address: string): Promise<Token | undefined> {
+    const [pairs] = await Promise.all([this.loads.get(address), this.lastSolRefresh ? undefined : this.refreshSol(Date.now())]);
+    if (this.source !== 'dexscreener') return undefined;
+    // The regular refresh may have brought it meanwhile; open positions have their own.
+    const known = this.liveTokens.get(address);
+    if (known && this.pinned().has(address)) return known;
+    const now = Date.now();
+    const [t] = tokensFromPairs(pairs ?? [], this.solPriceUSD, now, this.liveTokens);
+    if (!t) return known;
+    this.keep(t, now);
+    this.publishLive();
+    return this.liveTokens.get(address);
+  }
+
+  /** A token followed from the trades of its own pool, until a market site lists it. */
+  observe(t: Token, now: number) {
+    if (this.source !== 'dexscreener' || !this.lastSolRefresh) return;
+    const isNew = !this.liveTokens.has(t.address);
+    const h = this.liveHistory.get(t.address);
+    if (!h || now - (h[h.length - 1]?.t ?? 0) >= 500) this.appendHistory(t, this.liveTokens.get(t.address), now);
+    this.decorate(t);
+    this.liveTokens.set(t.address, t);
+    this.publishLive();
+    if (isNew) this.onEvents([{ kind: 'newToken', token: t }]);
+  }
+
+  private async refreshSol(now: number) {
+    this.solLoad ??= this.dex.solPriceUSD().finally(() => { this.solLoad = undefined; });
+    this.solPriceUSD = await this.solLoad;
+    this.lastSolRefresh = now;
+  }
+
+  private keep(t: Token, now: number) {
+    const prev = this.liveTokens.get(t.address);
+    const fresh = this.freshPool(t.address);
+    if (fresh) {
+      const same = fresh === t.pairAddress;
+      this.onListed(t.address, t);
+      // Market sites still show the launch curve, empty since the real pool opened: only its name is of use.
+      if (!same) return prev;
+    }
+    const pool = this.poolPrices.get(t.address);
+    if (pool && (now - pool.at < pool.keepMs || this.stands(t.address, pool.at, now))) this.reprice(t, pool.priceSOL);
+    this.appendHistory(t, prev, now);
+    this.decorate(t);
+    this.liveTokens.set(t.address, t);
+    return prev;
+  }
+
+  private stands(address: string, at: number, now: number) {
+    return now - at < STANDING_PRICE_MS && (this.hearingSince(address) ?? Infinity) <= at;
+  }
+
+  /** Is this the pool's price, or only what a market site showed some seconds ago? */
+  isReal(address: string, now: number) {
+    if (this.source === 'simulated') return true;
+    const at = this.poolPrices.get(address)?.at;
+    return at !== undefined && (now - at <= REAL_PRICE_MS || this.stands(address, at, now));
+  }
+
+  /** In a pool the dollar value moves with the square root of the price: both change together, or it would look like a withdrawal. */
+  private reprice(t: Token, priceSOL: number) {
+    if (t.priceSOL > 0) t.liquidityUSD *= Math.sqrt(priceSOL / t.priceSOL);
+    if (t.priceSOL > 0) t.marketCapUSD *= priceSOL / t.priceSOL;
+    t.priceSOL = priceSOL;
+    t.priceUSD = priceSOL * this.solPriceUSD;
+  }
+
+  /**
+   * Price left by a trade, read in the pool itself, or paid by a quote. Returns false when it cannot be the same
+   * token's price. A quote is a single picture: it steps aside for the market site after a few seconds.
+   */
+  livePrice(address: string, priceSOL: number, now: number, from: 'trade' | 'quote' = 'trade'): boolean {
+    const keepMs = from === 'trade' ? POOL_PRICE_MS : REAL_PRICE_MS;
+    const old = this.liveTokens.get(address);
+    // A pool just opened: its market data is about to be made from the same trades.
+    if (!old && priceSOL > 0 && Number.isFinite(priceSOL)) this.poolPrices.set(address, { priceSOL, at: now, keepMs });
+    if (!old || !(priceSOL > 0) || !Number.isFinite(priceSOL) || priceSOL > old.priceSOL * 50 || priceSOL < old.priceSOL / 1_000) return false;
+    this.poolPrices.set(address, { priceSOL, at: now, keepMs });
+    const t = { ...old };
+    this.reprice(t, priceSOL);
+    const h = this.liveHistory.get(address);
+    if (!h || now - (h[h.length - 1]?.t ?? 0) >= 500) this.appendHistory(t, old, now);
+    this.liveTokens.set(address, t);
+    const i = this.tokens.indexOf(old);
+    if (i >= 0) this.tokens = [...this.tokens.slice(0, i), t, ...this.tokens.slice(i + 1)];
+    this.prices = { ...this.prices, [address]: priceSOL };
+    this.revision++;
+    return true;
   }
 
   /** Age of the prices of the current source. */
@@ -138,11 +251,8 @@ export class MarketService {
     this.onChange();
     try {
       const now = Date.now();
-      if (now - this.lastSolRefresh > 60_000) {
-        this.solPriceUSD = await this.dex.solPriceUSD();
-        this.lastSolRefresh = now;
-      }
-      const wanted = (await this.dex.latestSolanaTokenAddresses()).slice(0, 30);
+      const [latest] = await Promise.all([this.dex.latestSolanaTokenAddresses(), now - this.lastSolRefresh > 60_000 ? this.refreshSol(now) : undefined]);
+      const wanted = latest.slice(0, 30);
       for (const [a, at] of this.suggested) if (now - at > SUGGESTED_TTL_MS) this.suggested.delete(a);
       for (const a of new Set([...this.pinned(), ...this.tracked, ...this.suggested.keys()])) if (!wanted.includes(a) && isValidSolanaAddress(a)) wanted.push(a);
       // DexScreener caches each request separately: the same token can come back with an older price here.
@@ -153,11 +263,7 @@ export class MarketService {
       const firstLoad = this.liveTokens.size === 0;
       const events: MarketEvent[] = [];
       for (const t of fresh) {
-        const prev = this.liveTokens.get(t.address);
-        if (!prev && !firstLoad) events.push({ kind: 'newToken', token: t });
-        this.appendHistory(t, prev, now);
-        this.decorate(t);
-        this.liveTokens.set(t.address, t);
+        if (!this.keep(t, now) && !firstLoad) events.push({ kind: 'newToken', token: t });
       }
       this.pruneLive(new Set(wanted));
       this.lastError = undefined;
@@ -183,9 +289,7 @@ export class MarketService {
       if (this.source !== 'dexscreener') return;
       const now = Date.now();
       for (const t of tokensFromPairs(pairs, this.solPriceUSD, now, this.liveTokens)) {
-        this.appendHistory(t, this.liveTokens.get(t.address), now);
-        this.decorate(t);
-        this.liveTokens.set(t.address, t);
+        this.keep(t, now);
       }
       this.lastPinnedOk = now;
       this.lastUpdate = now;
@@ -214,6 +318,7 @@ export class MarketService {
     for (const t of removable.slice(0, this.liveTokens.size - MAX_LIVE_TOKENS)) {
       this.liveTokens.delete(t.address);
       this.liveHistory.delete(t.address);
+      this.poolPrices.delete(t.address);
     }
   }
 

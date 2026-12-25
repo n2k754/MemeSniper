@@ -9,6 +9,8 @@ interface Sample {
   holders?: number;
   topHolders?: number;
   dev?: number;
+  /** Who counted the three values above. */
+  from?: string;
 }
 
 /** What happened on chain to one pool, seen live over the WebSocket. */
@@ -74,7 +76,7 @@ export class TrendTracker {
       const f = facts(t.address);
       k.samples.push({
         t: now, priceSOL: t.priceSOL, liquidityUSD: t.liquidityUSD, volume5mUSD: t.volume5mUSD,
-        holders: f?.holderCount, topHolders: f?.topHoldersPercent, dev: f?.devPercent,
+        holders: f?.holderCount, topHolders: f?.topHoldersPercent, dev: f?.devPercent, from: f?.holdersFrom ?? f?.sources[0],
       });
       while (k.samples.length > 2 && now - k.samples[0].t > WINDOW_MS) k.samples.shift();
     }
@@ -101,16 +103,18 @@ export class TrendTracker {
     // Two samples must agree: one odd answer from the feed is not an alarm.
     let gone = 0;
     if (n >= 3) for (const x of s) if (now - x.t <= LIQUIDITY_WINDOW_MS) gone = Math.max(gone, Math.min(removed(x, last), removed(x, prev)));
-    const max = (f: (x: Sample) => number | undefined) => s.reduce((m, x) => Math.max(m, f(x) ?? 0), 0);
+    const most = (l: Sample[], f: (x: Sample) => number | undefined) => l.reduce((m, x) => Math.max(m, f(x) ?? 0), 0);
+    // Holders are compared with the counts of the same source only.
+    const same = s.filter((x) => x.from === last.from);
     const drop = (peak: number, v: number | undefined) => (peak > 0 && v !== undefined ? Math.max(0, 1 - v / peak) * 100 : 0);
-    const tops = s.map((x) => x.topHolders).filter((v): v is number => v !== undefined);
-    const devPeak = max((x) => x.dev);
+    const tops = same.map((x) => x.topHolders).filter((v): v is number => v !== undefined);
+    const devPeak = most(same, (x) => x.dev);
     const recent = (ms: number) => k.events.filter((e) => now - e.at <= ms);
     return {
       observedMs: now - k.since,
       liquidityRemovedPercent: gone,
-      volumeDropPercent: drop(max((x) => x.volume5mUSD), last.volume5mUSD),
-      holderDropPercent: drop(max((x) => x.holders), last.holders),
+      volumeDropPercent: drop(most(s, (x) => x.volume5mUSD), last.volume5mUSD),
+      holderDropPercent: drop(most(same, (x) => x.holders), last.holders),
       topHoldersRise: tops.length ? Math.max(0, tops[tops.length - 1] - Math.min(...tops)) : 0,
       // Below 1 % of the supply there is nothing left to dump.
       devSoldPercent: devPeak >= 1

@@ -1,4 +1,5 @@
 import { PUBLIC_RPC } from '../core/settings';
+import type { AccountInfo } from '../data/chainChecks';
 import { clock, defaultFetcher, HttpError, isTransient, postJSON, withRetry, type Fetcher } from './http';
 
 export const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
@@ -55,6 +56,8 @@ export interface MintInfo {
   transferFeePercent: number;
 }
 
+const SEND_TRIES = 4;
+const MAX_SEND_WAIT_MS = 2_000;
 /** JSON-RPC errors that say "try elsewhere" rather than "your request is wrong". */
 const BUSY_CODES = new Set([403, 429, -32005, -32004, -32016]);
 
@@ -73,7 +76,11 @@ export class SolanaRPC {
     return this.endpoints[0];
   }
 
+  /** Told of every request. */
+  onRequest: () => void = () => {};
+
   private async post<T>(endpoint: string, method: string, params: unknown[]): Promise<T> {
+    this.onRequest();
     let r: { result?: T; error?: { code: number; message: string } };
     try {
       r = await postJSON(this.fetcher, endpoint, { jsonrpc: '2.0', id: 1, method, params }, {}, 15_000);
@@ -100,6 +107,32 @@ export class SolanaRPC {
       }
     }
     throw last ?? new RPCError(-1, 'aucun RPC configuré');
+  }
+
+  /** Up to 100 accounts in one request, in the same order. null = does not exist. */
+  async accounts(addresses: string[]): Promise<(AccountInfo | null)[]> {
+    return (await this.call<{ value: (AccountInfo | null)[] }>('getMultipleAccounts', [addresses, { encoding: 'jsonParsed', commitment: 'confirmed' }])).value;
+  }
+
+  /** The twenty largest token accounts. */
+  async largestAccounts(mint: string): Promise<{ address: string; amount: string }[]> {
+    return (await this.call<{ value: { address: string; amount: string }[] }>('getTokenLargestAccounts', [mint, { commitment: 'confirmed' }])).value;
+  }
+
+  async tokenAmount(owner: string, mint: string): Promise<bigint> {
+    type Acc = { account: { data: { parsed: { info: { tokenAmount: { amount: string } } } } } };
+    const r = await this.call<{ value: Acc[] }>('getTokenAccountsByOwner', [owner, { mint }, { encoding: 'jsonParsed', commitment: 'confirmed' }]);
+    return r.value.reduce((s, a) => s + BigInt(a.account.data.parsed.info.tokenAmount.amount), 0n);
+  }
+
+  /** Transactions of an address since `until`, most recent first. */
+  async signatures(address: string, until: string | undefined, limit: number): Promise<{ signature: string; err: unknown; blockTime?: number | null }[]> {
+    return this.call('getSignaturesForAddress', [address, { limit, until, commitment: 'confirmed' }]);
+  }
+
+  async logs(signature: string): Promise<string[] | undefined> {
+    const r = await this.call<{ meta: { err: unknown; logMessages?: string[] | null } | null } | null>('getTransaction', [signature, { encoding: 'json', commitment: 'confirmed', maxSupportedTransactionVersion: 1 }]);
+    return r?.meta && !r.meta.err ? r.meta.logMessages ?? [] : undefined;
   }
 
   async slot(): Promise<number> {
@@ -132,7 +165,7 @@ export class SolanaRPC {
     type Bal = { mint: string; owner?: string; uiTokenAmount: { amount: string } };
     type Tx = { meta: { err: unknown; preBalances: number[]; postBalances: number[]; preTokenBalances?: Bal[]; postTokenBalances?: Bal[] } | null;
       transaction: { message: { accountKeys: ({ pubkey: string } | string)[] } } };
-    const r = await this.call<Tx | null>('getTransaction', [signature, { encoding: 'jsonParsed', commitment: 'confirmed', maxSupportedTransactionVersion: 0 }]);
+    const r = await this.call<Tx | null>('getTransaction', [signature, { encoding: 'jsonParsed', commitment: 'confirmed', maxSupportedTransactionVersion: 1 }]);
     if (!r?.meta || r.meta.err) return undefined;
     const i = r.transaction.message.accountKeys.findIndex((k) => (typeof k === 'string' ? k : k.pubkey) === owner);
     if (i < 0) return undefined;
@@ -169,6 +202,18 @@ export class SolanaRPC {
    * An RPCError means every node refused it; an HttpError means that nobody knows whether it went through.
    */
   async sendTransaction(base64Tx: string): Promise<string> {
+    for (let tries = 1; ; tries++) {
+      try {
+        return await this.sendOnce(base64Tx);
+      } catch (e) {
+        // Too many requests: it was not even looked at. A short wait beats starting the whole order again.
+        if (!(e instanceof HttpError && e.status === 429) || tries === SEND_TRIES || (e.retryAfterMs ?? 0) > MAX_SEND_WAIT_MS) throw e;
+        await clock.sleep(e.retryAfterMs ?? 400 * tries);
+      }
+    }
+  }
+
+  private async sendOnce(base64Tx: string): Promise<string> {
     const params = [base64Tx, { encoding: 'base64', skipPreflight: false, preflightCommitment: 'confirmed', maxRetries: 3 }];
     let unsure: unknown;
     let refused: unknown;
@@ -195,7 +240,10 @@ export class SolanaRPC {
   }
 
   /** Waits for the chain's answer, sending the same transaction again every few seconds so it is not forgotten. */
-  async waitForConfirmation(signature: string, timeoutMs = 60_000, pollMs = 700, resend?: () => Promise<unknown>): Promise<Confirmation> {
+  async waitForConfirmation(signature: string, timeoutMs = 60_000, pollMs = 700, resend?: () => Promise<unknown>, announced?: Promise<void>): Promise<Confirmation> {
+    // The live connection usually hears about it first. It only triggers the question: the answer still comes from here.
+    let told = false;
+    const wake = announced?.then(() => { told = true; });
     const deadline = clock.now() + timeoutMs;
     let nextSend = clock.now() + 3_000;
     while (clock.now() < deadline) {
@@ -209,7 +257,7 @@ export class SolanaRPC {
         nextSend = clock.now() + 3_000;
         void resend().catch(() => {});
       }
-      await clock.sleep(pollMs);
+      await (wake && !told ? Promise.race([clock.sleep(pollMs), wake]) : clock.sleep(told ? Math.min(pollMs, 250) : pollMs));
     }
     return { status: 'pending' };
   }

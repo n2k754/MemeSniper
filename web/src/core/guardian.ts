@@ -3,7 +3,7 @@ import type { OpportunityReport } from './opportunity';
 import type { RiskReport } from './security';
 import type { GuardSettings, SecuritySettings } from './settings';
 import type { Trend } from './trend';
-import type { Position, Token } from './types';
+import type { Position, SecurityFacts, Token } from './types';
 import { buyRatio, txnTotal } from './types';
 
 export interface Verdict {
@@ -17,12 +17,30 @@ export interface Verdict {
 
 const pct = (v: number) => `${Math.round(v)} %`;
 
+/** The user's own limits. Each one set is mandatory: a value nobody could read yet does not pass. */
+function limits(s: SecuritySettings, f: SecurityFacts | undefined): Pick<Verdict, 'reject' | 'waiting'> | undefined {
+  if (!f) return undefined;
+  const simulated = f.sources[0] === 'simulator'; // it only writes some of these values
+  let unknown: string | undefined;
+  for (const [name, value, max, unit] of [
+    ['top 10', f.topHoldersPercent, s.maxTopHoldersPercent, ' %'], ['plus gros porteur', f.topHolderPercent, s.maxHolderPercent, ' %'],
+    ['part du développeur', f.devPercent, s.maxDevPercent, ' %'], ['tokens déjà créés par le développeur', f.devMints, s.maxDevTokens, ''],
+  ] as const) {
+    if (!(max > 0)) continue;
+    if (value === undefined) unknown ??= name;
+    else if (value > max) return { reject: `${name} : ${Math.round(value)}${unit}, maximum ${max}${unit}` };
+  }
+  return unknown && s.requireFullCheck && !simulated ? { reject: `analyse en cours (${unknown})`, waiting: true } : undefined;
+}
+
 /** The candidate list: critical signs always reject, then the user's own thresholds. */
-export function judge(s: SecuritySettings, risk: RiskReport, opportunity: OpportunityReport): Verdict {
+export function judge(s: SecuritySettings, risk: RiskReport, opportunity: OpportunityReport, facts?: SecurityFacts): Verdict {
   const v: Verdict = { risk, opportunity };
   if (!s.enabled) return v;
   if (risk.critical.length) return { ...v, reject: risk.critical[0] };
   if (s.requireFullCheck && risk.missing.length) return { ...v, reject: `analyse en cours (${risk.missing[0].toLowerCase()})`, waiting: true };
+  const limit = limits(s, facts);
+  if (limit) return { ...v, ...limit };
   if (risk.score > s.maxRiskScore) {
     const worst = risk.findings.find((f) => f.points > 0);
     return { ...v, reject: `risque ${risk.score}/100${worst ? ` : ${worst.title.toLowerCase()}` : ''}` };

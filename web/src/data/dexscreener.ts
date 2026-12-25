@@ -1,5 +1,5 @@
 import type { Token } from '../core/types';
-import { defaultFetcher, getJSON, HttpError, type Fetcher } from '../wallet/http';
+import { defaultFetcher, getJSON, HttpError, RateGate, type Fetcher } from '../wallet/http';
 
 export const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 
@@ -21,6 +21,9 @@ export interface DexPair {
   info?: { imageUrl?: string };
 }
 
+/** DexScreener allows 300 requests per minute. */
+export const dexGate = new RateGate(280, 60_000);
+
 /** Public, keyless DexScreener API. Read-only market data for Solana pairs. */
 export class DexScreenerClient {
   constructor(public baseURL = 'https://api.dexscreener.com', private fetcher: Fetcher = defaultFetcher) {}
@@ -32,14 +35,14 @@ export class DexScreenerClient {
     return profiles.filter((p) => p.chainId === 'solana' && !seen.has(p.tokenAddress) && seen.add(p.tokenAddress)).map((p) => p.tokenAddress);
   }
 
-  /** Pairs for token addresses, 30 per request. */
+  /** Pairs for token addresses, 30 per request, the requests side by side. */
   async pairs(addresses: string[]): Promise<DexPair[]> {
-    const all: DexPair[] = [];
-    for (let i = 0; i < addresses.length; i += 30) {
-      const chunk = addresses.slice(i, i + 30);
-      all.push(...(await getJSON<DexPair[]>(this.fetcher, `${this.baseURL}/tokens/v1/solana/${chunk.join(',')}`)));
-    }
-    return all;
+    const chunks: string[][] = [];
+    for (let i = 0; i < addresses.length; i += 30) chunks.push(addresses.slice(i, i + 30));
+    return (await Promise.all(chunks.map(async (c) => {
+      await dexGate.take();
+      return getJSON<DexPair[]>(this.fetcher, `${this.baseURL}/tokens/v1/solana/${c.join(',')}`);
+    }))).flat();
   }
 
   async search(query: string): Promise<DexPair[]> {

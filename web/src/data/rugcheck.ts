@@ -1,6 +1,6 @@
 import type { SecurityFacts } from '../core/types';
 import { defaultFetcher, getJSON, type Fetcher } from '../wallet/http';
-import { flag, num } from './jupiterTokens';
+import { decimalsOf, flag, num } from './jupiterTokens';
 
 /** The fields used from RugCheck's public report. */
 export interface RugReport {
@@ -48,6 +48,7 @@ export function factsFromRugCheck(r: RugReport, now: number): SecurityFacts {
   if (r.token) {
     f.mintAuthorityRevoked = !set(r.token.mintAuthority);
     f.freezeAuthorityRevoked = !set(r.token.freezeAuthority);
+    f.decimals = decimalsOf(r.token.decimals);
   }
   // Classic SPL tokens have no extensions at all: the report then says null.
   if (r.token_extensions !== undefined) f.traps = r.token_extensions ? trapsOf(r.token_extensions) : [];
@@ -77,7 +78,11 @@ export function factsFromRugCheck(r: RugReport, now: number): SecurityFacts {
   const main = [...(r.markets ?? [])].filter((m) => num(m.lp?.lpLockedPct) !== undefined).sort((a, b) => value(b) - value(a))[0];
   if (main) f.lpLockedPercent = Math.min(100, Math.max(0, main.lp!.lpLockedPct!));
 
-  if (r.creator) f.devAddress = r.creator;
+  if (r.creator) {
+    f.devAddress = r.creator;
+    const left = num(r.creatorBalance);
+    if (left !== undefined && supply) f.devPercent = Math.min(100, (left / supply) * 100);
+  }
   if (r.risks) f.devRugged = r.risks.some((x) => /creator history of rugged/i.test(x.name ?? ''));
   return f;
 }

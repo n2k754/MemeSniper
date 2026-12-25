@@ -166,7 +166,7 @@ export function Settings() {
 
       <SectionTitle title="À propos" />
       <div className="card tiny muted col">
-        <div>MEME SNIPER · {desktop ? `app PC v${desktop.version}` : 'web app v1.4'}</div>
+        <div>MEME SNIPER · {desktop ? `app PC v${desktop.version}` : 'web app v1.5'}</div>
         <div>Toutes les données (réglages, historique, wallet chiffré) restent {desktop ? 'sur ce PC' : 'dans le stockage de ce navigateur'}. Rien n'est envoyé à un serveur, sauf les requêtes de marché et de sécurité (DexScreener, Jupiter, RugCheck, avec les adresses des tokens) et, si vous l'ajoutez, vers votre RPC Solana.</div>
         <div>Les données simulées sont toujours étiquetées SIMULÉ et ne sont jamais présentées comme réelles.</div>
       </div>

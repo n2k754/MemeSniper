@@ -6,6 +6,7 @@ export interface JupToken {
   id: string;
   name?: string;
   symbol?: string;
+  decimals?: number;
   dev?: string;
   launchpad?: string;
   graduatedAt?: string;
@@ -23,6 +24,8 @@ export interface JupToken {
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const flag = (v: unknown) => (typeof v === 'boolean' ? v : undefined);
+
+export const decimalsOf = (v: unknown) => (Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 18 ? (v as number) : undefined);
 
 /** Public token data: works from a web page and without a key. */
 export class JupiterTokens {
@@ -45,6 +48,7 @@ export class JupiterTokens {
 export const factsFromJupiter = (t: JupToken, now: number): SecurityFacts => ({
   checkedAt: now,
   sources: ['jupiter'],
+  decimals: decimalsOf(t.decimals),
   // Jupiter leaves the flag out when the authority exists.
   mintAuthorityRevoked: t.audit ? t.audit.mintAuthorityDisabled === true : undefined,
   freezeAuthorityRevoked: t.audit ? t.audit.freezeAuthorityDisabled === true : undefined,

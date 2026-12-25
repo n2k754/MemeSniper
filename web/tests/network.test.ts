@@ -170,6 +170,17 @@ describe('RPC and service failures', () => {
     expect((e as Error).message).not.toContain('SECRET');
   });
 
+  it('a send refused for too many requests goes again, the same signed transaction; a long ban is reported at once', async () => {
+    const bodies: string[] = [];
+    const busy = (after: string) => new Response('{}', { status: 429, headers: { 'retry-after': after } });
+    const f = async (_: string, i?: RequestInit) => { bodies.push(String(i!.body)); return bodies.length < 3 ? busy('0') : ok('SIG'); };
+    expect(await new SolanaRPC('https://a', f).sendTransaction('TX')).toBe('SIG');
+    expect([bodies.length, new Set(bodies).size]).toEqual([3, 1]);
+    let n = 0;
+    await expect(new SolanaRPC('https://a', async () => { n++; return busy('60'); }).sendTransaction('TX')).rejects.toMatchObject({ status: 429 });
+    expect(n).toBe(1);
+  });
+
   it('tells a refusal from an unknown outcome when sending', async () => {
     let n = 0;
     await expect(new SolanaRPC('https://a', async () => { n++; return reply(200, { error: { code: -32002, message: 'no' } }); }).sendTransaction('x')).rejects.toBeInstanceOf(RPCError);
@@ -216,7 +227,7 @@ describe('security sources', () => {
     const fail = async () => { calls++; throw new HttpError(500, 'HTTP 500 : panne'); };
     const s = new SecurityService({ lookup: fail, recent: fail, trending: fail } as never, { report: fail } as never, new RateGate(5, 10_000, 2));
     const mint = 'C9VuAHASjyagP4bdSdLV8z2XsuHYLo1qiamYwAnEpump';
-    for (let i = 0; i < 4; i++) { s.tick(Date.now() + i, [mint], [mint]); await new Promise((r) => setTimeout(r, 1)); }
+    for (let i = 0; i < 4; i++) { s.tick(Date.now() + i, [mint]); if (s.dueDeep(mint, Date.now())) await s.deep(mint).catch(() => {}); await new Promise((r) => setTimeout(r, 1)); }
     expect(s.health.jupiter).toMatchObject({ ok: false, error: 'HTTP 500 : panne' });
     expect(s.health.rugcheck.ok).toBe(false);
     expect(s.get(mint)).toBeUndefined();

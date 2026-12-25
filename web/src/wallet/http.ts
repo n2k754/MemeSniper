@@ -80,7 +80,12 @@ export class RateGate {
   private stamps: number[] = [];
   private blockedUntil = 0;
 
-  constructor(public limit: number, private windowMs: number, private background = Math.max(1, Math.floor(limit / 2))) {}
+  /** `limit` can be a setting that changes. `background` is the share left to work that is not an order. */
+  constructor(private max: number | (() => number), private windowMs: number, public background?: number) {}
+
+  get limit() {
+    return Math.max(1, typeof this.max === 'number' ? this.max : this.max());
+  }
 
   private used(now: number) {
     this.stamps = this.stamps.filter((t) => now - t < this.windowMs);
@@ -89,21 +94,52 @@ export class RateGate {
 
   /** For background work: takes a slot now or says no. */
   tryTake(now = clock.now()) {
-    if (now < this.blockedUntil || this.used(now) >= this.background) return false;
+    if (now < this.blockedUntil || this.used(now) >= Math.min(this.limit, this.background ?? this.limit)) return false;
     this.stamps.push(now);
     return true;
   }
 
-  /** For orders: waits for the next free slot. */
-  async take() {
-    for (;;) {
-      const now = clock.now();
-      if (now >= this.blockedUntil && this.used(now) < this.limit) {
-        this.stamps.push(now);
-        return;
+  /** Milliseconds until tryTake can work again. */
+  nextIn(now = clock.now()) {
+    const share = Math.min(this.limit, this.background ?? this.limit);
+    const free = this.used(now) < share ? 0 : this.stamps[this.stamps.length - share] + this.windowMs - now;
+    return Math.max(0, free, this.blockedUntil - now);
+  }
+
+  private urgent: (() => void)[] = [];
+  private normal: (() => void)[] = [];
+  private serving = false;
+
+  /** Waits for the next free slot. First come, first served; `first` goes before the others. */
+  take(first = false): Promise<void> {
+    return new Promise((resolve) => {
+      (first ? this.urgent : this.normal).push(resolve);
+      if (!this.serving) void this.serve();
+    });
+  }
+
+  private async serve() {
+    this.serving = true;
+    try {
+      while (this.urgent.length || this.normal.length) {
+        const now = clock.now();
+        const used = this.used(now);
+        if (now >= this.blockedUntil && used < this.limit) {
+          this.stamps.push(now);
+          (this.urgent.shift() ?? this.normal.shift())!();
+          continue;
+        }
+        const free = used < this.limit ? 0 : this.stamps[used - this.limit] + this.windowMs - now;
+        await clock.sleep(Math.max(5, Math.min(1_000, Math.max(this.blockedUntil - now, free))));
       }
-      await clock.sleep(Math.max(50, Math.min(1_000, Math.max(this.blockedUntil - now, (this.stamps[0] ?? now) + this.windowMs - now))));
+    } finally {
+      this.serving = false;
     }
+  }
+
+  /** A request sent outside this gate, such as an order: it counts, so that the others give way. */
+  note() {
+    this.stamps.push(clock.now());
   }
 
   /** The service said 429: background work stops for a while, orders only briefly. */

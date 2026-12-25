@@ -13,6 +13,7 @@ import { Logo } from '../components/ui';
 import { UnlockSheet } from '../screens/WalletSheets';
 import { heatCells, realizedCurve, stageOf, winStreak } from './data';
 import { ParticleEngine } from './engine';
+import { Performance } from './Performance';
 import { engineLook, paletteOf, palettes, points, toRGB, tools } from './look';
 import { normalizeSeries, shapes } from './shapes';
 import { playResult } from './sound';
@@ -445,6 +446,8 @@ export function Cockpit() {
           </button>
         ))}
       </section>
+
+      <Performance />
 
       {unlock && <UnlockSheet reason="Pour que le bot puisse signer, le wallet reste déverrouillé" onClose={() => setUnlock(false)} onUnlocked={() => { if (!s.bot.running && live) s.startBot('live'); }} />}
     </div>

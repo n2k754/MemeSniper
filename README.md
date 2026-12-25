@@ -37,13 +37,33 @@ Tout se règle dans l'onglet SNIPER.
 
 Le bot n'achète que si un token passe trois barrières : les filtres de la stratégie, le score de risque, le score d'opportunité.
 
-- **Détection :** lancements lus sur la blockchain par WebSocket (Pump.fun et PumpSwap, RPC privé nécessaire), nouveaux tokens Jupiter toutes les 12 s, DexScreener pour les prix. Chaque token vu est gardé avec sa source, son score et la raison de son rejet (600 au maximum).
+- **Détection :** lancements lus sur la blockchain par WebSocket (Pump.fun et PumpSwap, RPC privé nécessaire), nouveaux tokens Jupiter toutes les 12 s. Un pool qui vient d'ouvrir est suivi directement par ses échanges, sans attendre que DexScreener le connaisse. Après une coupure, les lancements manqués sont relus. Chaque token vu est gardé avec sa source, son score et la raison de son rejet (600 au maximum).
 - **Risque de rug pull, de 0 à 100 :** mint et freeze authority, règles cachées du token, liquidité verrouillée, gros porteurs, développeur, wallets liés, ventes impossibles, retraits de liquidité. Un signe critique rejette toujours le token. Une vérification manquante augmente le score. Un score bas veut dire « peu de signes détectés », jamais « sûr ».
 - **Surveillance des positions :** liquidité retirée, développeur qui vend, vente géante, pression vendeuse, volume effondré. Le bot sort alors tout de suite.
+- **Prix confirmé :** les sites de marché ont plusieurs secondes de retard. Aucun achat et aucune prise de bénéfice ne se fait sans un prix lu dans le pool ou un devis Jupiter pour le montant exact.
+- **Limites obligatoires :** 10 premiers porteurs, plus gros porteur, part du développeur, nombre de tokens déjà créés. Une valeur inconnue ne passe pas.
 - **Pause des achats :** marché qui s'effondre, prix figés, 4 pertes de suite, RPC muet, 3 ordres réels échoués. Les ventes continuent.
 - **Sorties :** deux paliers de take profit, take profit final, stop loss, stop suiveur, durée max, sortie d'urgence.
 - **Ordres réels :** revérification du token sur la blockchain, test de revente, simulation de la transaction, puis envoi. Un ordre est enregistré avant l'envoi et n'est compté qu'une fois confirmé par la blockchain, même si l'app a été fermée entre-temps. Tant qu'il n'y a pas de réponse, rien d'autre ne part sur ce token.
 - **Arrêt d'urgence :** bloque tout achat, vend tout si vous le demandez, et reste actif après un redémarrage.
+
+### Moteur d'analyse
+
+- **File de priorité :** chaque token détecté y entre une seule fois. Les plus prometteurs passent d'abord, les plus anciens finissent toujours par passer. Si la file est pleine, les autres attendent à côté et reviennent.
+- **Analyses en parallèle :** 12 à la fois par défaut. Un token lent ou en erreur n'en bloque aucun autre, et une panne est réessayée.
+- **Positions :** chacune est vérifiée à chaque échange de son pool, indépendamment des autres. En réel, les ventes partent côte à côte et les achats un par un.
+- **Réglages :** SNIPER → Moteur d'analyse (analyses en parallèle, taille de la file, délai, essais, requêtes RPC par seconde, ordres en parallèle).
+- **Panneau Performance :** en bas du tableau de bord. Un tiret veut dire « pas encore mesuré ».
+
+Mesuré sur un Solana de test qui reproduit les temps de réponse et les limites des vrais services (`web/bench`), version 1.4 puis 1.5 :
+
+| Mesure | 1.4 | 1.5 |
+|---|---|---|
+| 12 lancements simultanés, analyses terminées | 9 sur 12 en 50 s | 12 sur 12 en 0,33 s |
+| 20 positions qui s'effondrent, vendues (simulation) | 0,93 s | 0,06 s |
+| 4 ordres réels de vente simultanés, dernier confirmé | 15,4 s | 4,9 s |
+
+Au-delà d'une quinzaine de lancements par minute, c'est la limite de RugCheck qui décide du rythme si le rapport est obligatoire.
 
 ### Services utilisés
 
@@ -75,7 +95,8 @@ Fonctionnalités : 5 onglets (HOME, SCANNER, SNIPER, POSITIONS, SETTINGS), march
 cd web
 npm install
 npm run dev        # serveur local
-npm test           # 155 tests unitaires (comptabilité, stratégie, risque, détection, pannes réseau, ordres réels, mode simulation, crypto)
+npm test           # 201 tests (comptabilité, stratégie, risque, détection, charge, pannes, ordres réels, mode simulation, crypto)
+npx vitest run --config bench/vitest.config.ts --root . bench/launches   # mesures (aussi : exits, tick, real)
 npm run build      # build de production dans web/dist
 node e2e/smoke.cjs http://localhost:4173/ screenshots   # parcours complet sur iPhone émulé (après `npx vite preview`)
 node e2e/cockpit.cjs http://localhost:4173/ screenshots # tableau de bord à particules, PC et iPhone

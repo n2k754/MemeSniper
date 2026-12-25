@@ -23,6 +23,10 @@ export interface StrategyEvaluation {
   rejected: { address: string; reason: string }[];
   /** Why no position can be opened at the moment. */
   paused?: string;
+  /** Positions whose check failed. The others were checked normally. */
+  errors: { positionId: string; message: string }[];
+  /** Decisions put off until the price is confirmed, by address. */
+  unconfirmed: string[];
 }
 
 /** Security layer: optional so the rules can be tested alone, always given by the app. */
@@ -32,6 +36,8 @@ export interface StrategyGate {
   alarm: (p: Position, t: Token) => string | undefined;
   /** A reason to open nothing for now. */
   pause?: string;
+  /** Can this price be acted on, or could it be several seconds old? Absent: always. */
+  priceReady?: (address: string, why: 'entry' | 'gain' | 'loss') => boolean;
 }
 
 export const entrySignalId = (t: { address: string }) => `entry:${t.address}`;
@@ -114,6 +120,7 @@ export function entryRejection(c: StrategyConfig, t: Token, held: Set<string>, l
   if (!Number.isFinite(t.priceSOL) || t.priceSOL <= 0) return 'pas de prix';
   if (t.liquidityUSD < c.minLiquidityUSD) return 'liquidité trop faible';
   if (c.maxTokenAgeMinutes > 0 && tokenAge(t, now) > c.maxTokenAgeMinutes * 60_000) return 'trop ancien';
+  if (c.minTokenAgeMinutes > 0 && tokenAge(t, now) < c.minTokenAgeMinutes * 60_000) return 'trop récent';
   if (t.volume24hUSD < c.minVolumeUSD) return 'volume trop faible';
   if (t.priceChange5m < c.minPriceChange5mPercent) return 'momentum trop faible';
   if (t.priceChange5m > c.maxPriceChange5mPercent) return 'déjà pumpé';
@@ -138,7 +145,7 @@ export function evaluateStrategy(a: {
   gate?: StrategyGate;
 }): StrategyEvaluation {
   const { config: c, ledger, now } = a;
-  const result: StrategyEvaluation = { actions: [], dailyLossLimitReached: false, eligibleCount: 0, skipped: {}, rejected: [], paused: a.gate?.pause };
+  const result: StrategyEvaluation = { actions: [], dailyLossLimitReached: false, eligibleCount: 0, skipped: {}, rejected: [], errors: [], unconfirmed: [], paused: a.gate?.pause };
   const prices: Record<string, number> = {};
   const byAddress = new Map<string, Token>();
   for (const t of a.tokens) {
@@ -149,22 +156,35 @@ export function evaluateStrategy(a: {
 
   const exiting = new Set<string>();
   let gemCount = ledger.openPositions.filter((p) => p.gem).length;
-  for (const p of ledger.openPositions) {
+  const check = (p: Position) => {
     const price = prices[p.token.address];
-    if (!(price > 0)) continue;
+    if (!(price > 0)) return;
     const alarm = a.gate?.alarm(p, byAddress.get(p.token.address)!);
     const exit = alarm ? { reason: 'emergency' as const, fraction: 1, note: alarm } : exitFor(c, a.execution, p, price, now);
-    if (!exit) continue;
+    if (!exit) return;
+    // An alarm comes from the pool or the chain itself. The rest depends on the price.
+    if (!alarm && a.gate?.priceReady && !a.gate.priceReady(p.token.address, exit.reason !== 'maxHoldTime' && unrealizedPNLPercent(p, price) > 0 ? 'gain' : 'loss')) {
+      result.unconfirmed.push(p.token.address);
+      return;
+    }
     if (exit.reason === 'quickProfit' && c.gemEnabled && gemCount < c.gemMaxPositions) {
       const gem = assessGem(byAddress.get(p.token.address)!, now);
       if (gem.score >= c.gemMinScore) {
         result.actions.push({ kind: 'keepGem', positionId: p.id, priceSOL: price, score: gem.score, reasons: gem.reasons });
         gemCount++;
-        continue;
+        return;
       }
     }
     result.actions.push({ kind: 'exit', positionId: p.id, priceSOL: price, ...exit });
     if (exit.fraction >= 1) exiting.add(p.id);
+  };
+  // One position that cannot be checked must not leave the others unwatched.
+  for (const p of ledger.openPositions) {
+    try {
+      check(p);
+    } catch (e) {
+      result.errors.push({ positionId: p.id, message: (e as Error).message });
+    }
   }
 
   const dailyRealized = ledger.realizedPNLSince(startOfDay(now));
@@ -206,6 +226,11 @@ export function evaluateStrategy(a: {
     }
     if (a.equitySOL <= 0 || ((exposure + size) / a.equitySOL) * 100 > c.maxExposurePercent + 1e-9) {
       result.skipped[t.symbol] = 'exposition max';
+      continue;
+    }
+    if (a.gate?.priceReady && !a.gate.priceReady(t.address, 'entry')) {
+      result.skipped[t.symbol] = 'prix à confirmer dans le pool';
+      result.unconfirmed.push(t.address);
       continue;
     }
     result.actions.push({ kind: 'enter', token: tokenRef(t), amountSOL: size, priceSOL: t.priceSOL, signalId: entrySignalId(t) });

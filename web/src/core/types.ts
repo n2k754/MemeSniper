@@ -23,6 +23,8 @@ export interface SecurityFacts {
   /** Last quick check, and last full report. */
   checkedAt: number;
   deepAt?: number;
+  /** Last time the token's own accounts were read on the chain. */
+  chainAt?: number;
   sources: FactSource[];
   mintAuthorityRevoked?: boolean;
   freezeAuthorityRevoked?: boolean;
@@ -30,7 +32,12 @@ export interface SecurityFacts {
   lpLockedPercent?: number;
   /** Pools and lockers excluded. */
   topHoldersPercent?: number;
+  /** Who counted the holders and the developer's share: two sources never agree exactly, so changes are only measured within one. */
+  holdersFrom?: FactSource;
   topHolderPercent?: number;
+  decimals?: number;
+  /** In whole tokens. */
+  supply?: number;
   holderCount?: number;
   devAddress?: string;
   devPercent?: number;

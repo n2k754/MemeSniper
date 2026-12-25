@@ -60,6 +60,12 @@ const step = (n) => console.log('✓', n);
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   step('PC layout, particles drawn');
+  // Performance panel: sixteen labelled figures, none cut, and a dash rather than an invented value.
+  const perf = await page.evaluate(() => [...document.querySelectorAll('.ck-perf dl > div')].map((d) => [d.querySelector('dt').textContent, d.querySelector('dd').textContent, d.querySelector('dt').scrollWidth > d.querySelector('dt').clientWidth + 1]));
+  const value = (k) => perf.find(([n]) => n === k)?.[1];
+  check(perf.length === 16 && perf.every(([, v, cut]) => v && !cut) && Number(value('Détectés / s')) > 0 && value('Décision → confirmation') === '—' && value('Achats tentés') === '0', 'performance panel: ' + JSON.stringify(perf));
+  step('performance panel: 16 figures, a dash where nothing was measured');
+
 
   for (const [name, palette] of [['Envol', 'Braise'], ['Vague', 'Lagon'], ['Strates', 'Craie'], ['Essaim', 'Cuivre'], ['Galaxie', 'Ultraviolet'], ['Sphère', 'Sniper'], ['Hélice', 'Lagon'], ['Marché', 'Sniper']]) {
     if (!(await page.locator('.ck-custom').count())) await page.getByRole('button', { name: 'Personnaliser' }).click();

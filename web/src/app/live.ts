@@ -3,7 +3,7 @@ import { defaultSettings, type LiveSettings } from '../core/settings';
 import type { Position, Token, TokenRef, Trade, TradeReason } from '../core/types';
 import { startOfDay, tokenRef } from '../core/types';
 import { WSOL_MINT } from '../data/dexscreener';
-import { checkLiveBuy, checkLiveSell, checkQuote } from '../wallet/guard';
+import { checkDrift, checkLiveBuy, checkLiveSell, checkQuote } from '../wallet/guard';
 import { JupiterClient, type JupiterQuote } from '../wallet/jupiter';
 import { importKeypair, type SolanaKeypair } from '../wallet/keypair';
 import { clock } from '../wallet/http';
@@ -12,6 +12,16 @@ import { WireTransaction, lamportsToSol, solToLamports } from '../wallet/tx';
 import { openVault, sealKeypair, type VaultBlob } from '../wallet/vault';
 
 /** A quoted real-money order waiting for confirmation. */
+interface WalletRead {
+  lamports: bigint;
+  tokens: Awaited<ReturnType<SolanaRPC['tokenBalances']>>;
+  /** Changes with every order: tells whether this one was alone. */
+  epoch: number;
+  at: number;
+  /** Rank of the question, given when it was asked: answers can cross. */
+  rank: number;
+}
+
 export interface LiveOrderPreview {
   side: 'buy' | 'sell';
   token: TokenRef;
@@ -21,6 +31,10 @@ export interface LiveOrderPreview {
   positionId?: string;
   byBot: boolean;
   quotedAt: number;
+  /** When the decision was taken: the measured delays start there. */
+  decidedAt?: number;
+  /** What the wallet held just before. */
+  before?: WalletRead;
   /** Sells: whether the whole position is sold. */
   isFullExit: boolean;
   urgency?: Urgency;
@@ -59,6 +73,7 @@ export interface PendingOrder {
   byBot: boolean;
   reason: TradeReason;
   signalId?: string;
+  decidedAt?: number;
 }
 
 export interface Halt {
@@ -73,6 +88,8 @@ interface Effect {
 }
 
 const QUOTE_MAX_AGE_MS = 20_000;
+/** A wallet reading this recent still describes the moment before the order. */
+const READ_MAX_AGE_MS = 5_000;
 /** Without a block height to compare with, a transaction unseen for this long can no longer land (a blockhash lives about 90 s). */
 const EXPIRED_MS = 180_000;
 const RECONCILE_EVERY_MS = 4_000;
@@ -88,8 +105,13 @@ export class LiveService {
   solBalance?: number;
   tokenBalances: TokenBalance[] = [];
   balanceError?: string;
-  isBusy = false;
-  status?: string;
+  /** Orders between their preparation and the chain's answer, by token. One per token; sales of different tokens run side by side. */
+  private busy = new Map<string, { side: 'buy' | 'sell'; symbol: string; status?: string }>();
+  /** Changes each time an order starts or ends: tells whether a balance read twice was moved by another order. */
+  private epoch = 0;
+  /** Balance answers asked before this one are out of date. */
+  private balanceAsked = 0;
+  private balanceFrom = 0;
   /** At most one per token. */
   pending: PendingOrder[] = [];
   /** Emergency stop: no order can be signed while it is set, except sales the user asks for. */
@@ -97,6 +119,10 @@ export class LiveService {
   /** Orders that failed in a row, for whatever reason. */
   failures = 0;
   rpcState: { ok?: boolean; ms?: number; error?: string } = {};
+  /** Told when an order was sent, confirmed or failed. */
+  onOrder: (step: 'sent' | 'confirmed' | 'failed', ms: number) => void = () => {};
+  /** Resolves when the live connection hears that a transaction is confirmed. */
+  announced: (signature: string) => Promise<void> | undefined = () => undefined;
   private lastReconcile = 0;
   private reconciling = false;
   private peaksDirty = false;
@@ -151,8 +177,27 @@ export class LiveService {
     this.persist(this.ledger.toJSON(), this.vault);
   }
 
-  private set(status?: string) {
-    this.status = status;
+  get isBusy() {
+    return this.busy.size > 0;
+  }
+
+  isBusyWith(address: string) {
+    return this.busy.has(address);
+  }
+
+  /** A purchase in progress: the next one waits, so two can never spend the same SOL. */
+  get isBuying() {
+    return [...this.busy.values()].some((b) => b.side === 'buy');
+  }
+
+  get status() {
+    const l = [...this.busy.values()].filter((b) => b.status);
+    return l.length ? l.map((b) => (l.length > 1 ? `${b.symbol} : ${b.status}` : b.status)).join(' · ') : undefined;
+  }
+
+  private set(address: string, status: string) {
+    const b = this.busy.get(address);
+    if (b) b.status = status;
     this.changed();
   }
 
@@ -239,13 +284,41 @@ export class LiveService {
     return false;
   }
 
-  async refreshBalances() {
+  /** Requests of the orders, so that the rest of the app can give way. */
+  onRequest: () => void = () => {};
+  private orderRpc() {
+    const rpc = this.rpc();
+    rpc.onRequest = () => this.onRequest();
+    return rpc;
+  }
+
+  private reading?: Promise<WalletRead>;
+  /** Several sales at once share one reading. `fresh`: something just changed, an earlier reading is not enough. */
+  private readWallet(fresh = false): Promise<WalletRead> {
+    if (this.reading && !fresh) return this.reading;
+    const owner = this.vault!.address;
+    const rpc = this.orderRpc();
+    const epoch = this.epoch;
+    const at = Date.now();
+    const rank = ++this.balanceAsked;
+    const p: Promise<WalletRead> = Promise.all([rpc.balanceLamports(owner), rpc.tokenBalances(owner)])
+      .then(([lamports, tokens]) => ({ lamports, tokens, epoch, at, rank }))
+      .finally(() => { if (this.reading === p) this.reading = undefined; });
+    this.reading = p;
+    return p;
+  }
+
+  async refreshBalances(fresh = true): Promise<WalletRead | undefined> {
     if (!this.vault) return;
+    let read: WalletRead | undefined;
     try {
-      const rpc = this.rpc();
-      const [lamports, tokens] = await Promise.all([rpc.balanceLamports(this.vault.address), rpc.tokenBalances(this.vault.address)]);
-      this.solBalance = lamportsToSol(lamports);
-      this.tokenBalances = tokens;
+      read = await this.readWallet(fresh);
+      // Answers can cross: an older one, or one from before an order was booked, never replaces a newer figure.
+      if (read.rank > this.balanceFrom) {
+        this.balanceFrom = read.rank;
+        this.solBalance = lamportsToSol(read.lamports);
+        this.tokenBalances = read.tokens;
+      }
       this.balanceError = undefined;
       this.rpcState = { ...this.rpcState, ok: true, error: undefined };
     } catch (e) {
@@ -253,6 +326,7 @@ export class LiveService {
       this.rpcState = { ok: false, error: this.balanceError };
     }
     this.changed();
+    return read;
   }
 
   /** Purchases still waiting for the chain count as spent. */
@@ -310,6 +384,7 @@ export class LiveService {
   }
 
   async prepareBuy(token: Token, amountSOL: number, byBot: boolean, maxRoundTripLossPercent = 0): Promise<LiveOrderPreview> {
+    const decidedAt = Date.now();
     if (this.halt) throw new LiveError('Arrêt d’urgence actif : aucun achat possible.');
     this.refusePending(token);
     if (this.solBalance === undefined) await this.refreshBalances();
@@ -319,7 +394,7 @@ export class LiveService {
     if (why) throw new LiveError(why);
     const jup = this.jupiter();
     const [mint, quote] = await Promise.all([
-      this.rpc().mintInfo(token.address),
+      this.orderRpc().mintInfo(token.address),
       jup.quote(WSOL_MINT, token.address, solToLamports(amountSOL), this.settings().slippageBps),
     ]);
     // Last word on the token's rules: the chain itself, just before paying.
@@ -328,7 +403,7 @@ export class LiveService {
       if (danger) throw new LiveError(`Refusé par la vérification on-chain : ${danger}.`);
     }
     const decimals = mint.decimals;
-    const bad = checkQuote(quote, this.settings());
+    const bad = checkQuote(quote, this.settings()) ?? (byBot ? checkDrift(quote, decimals, token.priceSOL, this.settings()) : undefined);
     if (bad) throw new LiveError(bad);
     if (maxRoundTripLossPercent > 0) {
       let back;
@@ -342,14 +417,15 @@ export class LiveService {
     }
     return {
       side: 'buy', token: tokenRef(token), marketPriceSOL: token.priceSOL, quote, tokenDecimals: decimals,
-      positionId: this.ledger.openPosition(token.address)?.id, byBot, quotedAt: Date.now(), isFullExit: false,
+      positionId: this.ledger.openPosition(token.address)?.id, byBot, quotedAt: Date.now(), decidedAt, isFullExit: false,
     };
   }
 
   async prepareSell(position: Position, fraction: number, marketPriceSOL: number, byBot: boolean, urgency: Urgency = 'normal'): Promise<LiveOrderPreview> {
     if (!(fraction > 0 && fraction <= 1)) throw new TradingError('invalidQuantity', 'Quantité invalide.');
+    const decidedAt = Date.now();
     this.refusePending(position.token);
-    await this.refreshBalances();
+    const before = await this.refreshBalances(false);
     const why = checkLiveSell({ token: position.token, settings: this.settings(), hasWallet: this.hasWallet, walletSOL: this.solBalance ?? 0 });
     if (why) throw new LiveError(why);
     const bal = this.tokenBalances.find((b) => b.mint === position.token.address);
@@ -369,7 +445,7 @@ export class LiveService {
     if (bad) throw new LiveError(bad);
     return {
       side: 'sell', token: position.token, marketPriceSOL, quote, tokenDecimals: bal.decimals,
-      positionId: position.id, byBot, quotedAt: Date.now(), isFullExit: fraction >= 1, urgency,
+      positionId: position.id, byBot, quotedAt: Date.now(), decidedAt, before, isFullExit: fraction >= 1, urgency,
     };
   }
 
@@ -392,27 +468,36 @@ export class LiveService {
   }
 
   async execute(preview: LiveOrderPreview, reason: TradeReason, signalId?: string): Promise<Trade> {
-    if (this.isBusy) throw new LiveError('Un autre ordre réel est en cours.');
+    const mint = preview.token.address;
+    if (this.busy.has(mint)) throw new LiveError(`Un autre ordre réel sur ${preview.token.symbol} est en cours.`);
+    if (preview.side === 'buy' && this.isBuying) throw new LiveError('Un autre achat réel est en cours.');
     this.authorize(preview);
     const owner = this.vault?.address;
     if (!owner) throw new LiveError("Importez d'abord un wallet.");
-    this.isBusy = true;
+    this.busy.set(mint, { side: preview.side, symbol: preview.token.symbol });
+    // Read a moment ago for this very sale: no need to ask again.
+    const known = preview.before && Date.now() - preview.before.at < READ_MAX_AGE_MS ? preview.before : undefined;
+    let alone = this.busy.size === 1 && (!known || known.epoch === this.epoch);
+    const epoch = ++this.epoch;
+    const decidedAt = preview.decidedAt ?? Date.now();
     try {
-      const rpc = this.rpc();
+      const rpc = this.orderRpc();
       const jup = this.jupiter();
       const order = { ...preview };
       if (Date.now() - order.quotedAt > QUOTE_MAX_AGE_MS) {
-        this.set('Actualisation de la quote…');
+        this.set(mint, 'Actualisation de la quote…');
         order.quote = await jup.quote(order.quote.inputMint, order.quote.outputMint, order.quote.inAmount, this.slippageFor(order.urgency));
         order.quotedAt = Date.now();
         const bad = (order.urgency ?? 'normal') === 'normal' ? checkQuote(order.quote, this.settings()) : undefined;
         if (bad) throw new LiveError(bad);
       }
-      this.set('Construction du swap…');
-      const [before, unsigned] = await Promise.all([
-        this.balances(rpc, owner, order.token.address),
+      this.set(mint, 'Construction du swap…');
+      const [read, unsigned] = await Promise.all([
+        known ?? this.readWallet(),
         jup.swapTransaction(order.quote, owner, this.settings().maxPriorityFeeLamports),
       ]);
+      if (!known) alone &&= read.epoch === epoch;
+      const before = { lamports: read.lamports, units: read.tokens.find((t) => t.mint === mint)?.amount ?? 0n };
       const tx = WireTransaction.fromBase64(unsigned.base64);
       // Settings, lock and emergency stop may have changed while waiting.
       const keypair = this.authorize(order);
@@ -420,7 +505,7 @@ export class LiveService {
         throw new LiveError("La transaction n'est pas payée par votre wallet : signature refusée.");
       tx.sign(keypair);
       const signed = tx.toBase64();
-      this.set('Simulation de la transaction…');
+      this.set(mint, 'Simulation de la transaction…');
       const problem = await rpc.simulate(signed).catch((e) => {
         if (e instanceof RPCError) return undefined; // not offered by this RPC: the node still checks before accepting it
         throw e;
@@ -431,12 +516,13 @@ export class LiveService {
       const o: PendingOrder = {
         signature: tx.signature, side: order.side, token: order.token, sentAt: Date.now(), lastValidBlockHeight: unsigned.lastValidBlockHeight,
         marketPriceSOL: order.marketPriceSOL, tokenDecimals: order.tokenDecimals, inAmount: String(order.quote.inAmount), outAmount: String(order.quote.outAmount),
-        positionId: order.positionId, isFullExit: order.isFullExit, byBot: order.byBot, reason, signalId,
+        positionId: order.positionId, isFullExit: order.isFullExit, byBot: order.byBot, reason, signalId, decidedAt,
       };
       // Saved first: if the app dies now, the next start still looks for it.
       this.pending.push(o);
       this.saveOrders();
-      this.set('Envoi…');
+      this.set(mint, 'Envoi…');
+      const heard = this.announced(o.signature);
       try {
         await rpc.sendTransaction(signed);
       } catch (e) {
@@ -446,23 +532,27 @@ export class LiveService {
           throw e;
         }
       }
-      this.set('Confirmation sur la blockchain…');
-      const c = await rpc.waitForConfirmation(o.signature, 60_000, 700, () => rpc.sendTransaction(signed));
+      this.onOrder('sent', Date.now() - decidedAt);
+      this.set(mint, 'Confirmation sur la blockchain…');
+      const c = await rpc.waitForConfirmation(o.signature, 60_000, 700, () => rpc.sendTransaction(signed), heard);
       if (c.status === 'pending') throw new LiveError(`Pas encore confirmée par la blockchain. ${order.token.symbol} est bloqué et l'app continue de vérifier. Signature : ${o.signature}`);
       if (c.status === 'failed') {
         this.forget(o);
         throw new LiveError(`Transaction échouée on-chain (${c.reason}). Signature : ${o.signature}`);
       }
-      const trade = this.book(o, await this.measure(rpc, owner, o, before));
+      this.onOrder('confirmed', Date.now() - decidedAt);
+      const trade = this.book(o, await this.measure(rpc, owner, o, before, () => alone && epoch === this.epoch));
       this.failures = 0;
       void this.refreshBalances();
       return trade;
     } catch (e) {
       this.failures++;
+      if (!this.pendingFor(mint)) this.onOrder('failed', Date.now() - decidedAt); // without an answer yet, nothing failed
       throw e;
     } finally {
-      this.isBusy = false;
-      this.set(undefined);
+      this.busy.delete(mint);
+      this.epoch++;
+      this.changed();
     }
   }
 
@@ -472,7 +562,7 @@ export class LiveService {
   }
 
   /** The transaction's own record if the node has it, else the change of the balances. */
-  private async measure(rpc: SolanaRPC, owner: string, o: PendingOrder, before?: { lamports: bigint; units: bigint }): Promise<Effect | undefined> {
+  private async measure(rpc: SolanaRPC, owner: string, o: PendingOrder, before?: Effect, alone = () => true): Promise<Effect | undefined> {
     for (let i = 0; i < 3; i++) {
       try {
         const e = await rpc.effect(o.signature, owner, o.token.address);
@@ -485,7 +575,8 @@ export class LiveService {
     if (!before) return undefined;
     try {
       const after = await this.balances(rpc, owner, o.token.address);
-      return { lamports: after.lamports - before.lamports, units: after.units - before.units };
+      // Another order moved the SOL balance too: only the token's own balance still says something.
+      return { lamports: alone() ? after.lamports - before.lamports : 0n, units: after.units - before.units };
     } catch {
       return undefined;
     }
@@ -496,7 +587,7 @@ export class LiveService {
    * Called every few seconds; does nothing when there is no such order.
    */
   async reconcile(now = Date.now()): Promise<{ order: PendingOrder; outcome: 'confirmed' | 'failed' | 'expired'; trade?: Trade }[]> {
-    if (!this.pending.length || this.reconciling || this.isBusy || now - this.lastReconcile < RECONCILE_EVERY_MS) return [];
+    if (!this.pending.length || this.reconciling || now - this.lastReconcile < RECONCILE_EVERY_MS) return [];
     this.lastReconcile = now;
     this.reconciling = true;
     const settled: Awaited<ReturnType<LiveService['reconcile']>> = [];
@@ -504,6 +595,7 @@ export class LiveService {
       const rpc = this.rpc();
       const owner = this.vault?.address;
       for (const o of [...this.pending]) {
+        if (this.busy.has(o.token.address)) continue; // still followed by the order itself
         const c = await rpc.status(o.signature, true);
         if (c.status === 'failed') {
           this.forget(o);
@@ -567,6 +659,11 @@ export class LiveService {
     }
     this.save();
     this.forget(o);
+    // The next order must not count SOL already spent: corrected here, then read again.
+    this.balanceFrom = this.balanceAsked;
+    this.reading = undefined; // started before this order: nobody else may share it
+    if (this.solBalance !== undefined) this.solBalance = Math.max(0, this.solBalance + (effect?.lamports ? lamportsToSol(effect.lamports) : o.side === 'buy' ? -trade.netSOL : trade.netSOL));
+    if (effect?.units) this.tokenBalances = this.tokenBalances.map((b) => (b.mint === o.token.address ? { ...b, amount: b.amount + effect.units > 0n ? b.amount + effect.units : 0n } : b));
     return trade;
   }
 }

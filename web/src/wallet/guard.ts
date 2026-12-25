@@ -43,6 +43,13 @@ export function checkLiveSell(a: { token: TokenRef; settings: LiveSettings; hasW
   return undefined;
 }
 
+/** The quote really pays this much per token. Far above the price the decision was made on, the move is already over. */
+export function checkDrift(q: JupiterQuote, decimals: number, decidedPriceSOL: number, s: LiveSettings): string | undefined {
+  const paid = Number(q.inAmount) / 1e9 / (Number(q.outAmount) / 10 ** decimals);
+  const over = (paid / decidedPriceSOL - 1) * 100;
+  return over > s.slippageBps / 100 + s.maxPriceImpactPercent ? `Le prix réel est ${over.toFixed(0)} % au-dessus de celui de la décision : achat refusé.` : undefined;
+}
+
 export function checkQuote(q: JupiterQuote, s: LiveSettings): string | undefined {
   return q.priceImpactPercent > s.maxPriceImpactPercent
     ? `Impact prix de ${q.priceImpactPercent.toFixed(2)} % au-dessus de votre limite de ${s.maxPriceImpactPercent.toFixed(2)} %.`

@@ -41,6 +41,8 @@ export interface StrategyConfig {
   maxDailyLossSOL: number;
   minLiquidityUSD: number;
   maxTokenAgeMinutes: number;
+  /** 0 = from the first second. */
+  minTokenAgeMinutes: number;
   minVolumeUSD: number;
   minPriceChange5mPercent: number;
   maxPriceChange5mPercent: number;
@@ -80,6 +82,7 @@ export const defaultStrategy: StrategyConfig = {
   maxDailyLossSOL: 1,
   minLiquidityUSD: 8_000,
   maxTokenAgeMinutes: 60,
+  minTokenAgeMinutes: 0,
   minVolumeUSD: 5_000,
   minPriceChange5mPercent: 8,
   maxPriceChange5mPercent: 250,
@@ -155,6 +158,14 @@ export interface SecuritySettings {
   maxRiskScore: number;
   /** 0…100, see core/opportunity.ts. */
   minOpportunityScore: number;
+  /** Mandatory limits, percent of the supply. 0 = no limit. */
+  maxTopHoldersPercent: number;
+  maxHolderPercent: number;
+  maxDevPercent: number;
+  /** Tokens already created by the developer. 0 = no limit. */
+  maxDevTokens: number;
+  /** The RugCheck report is mandatory even when the chain itself was read. */
+  requireReport: boolean;
   /** Refuse a token while one of the essential checks is still unknown. */
   requireFullCheck: boolean;
   /** Real money: a purchase whose immediate resale would lose more than this is refused. */
@@ -163,6 +174,7 @@ export interface SecuritySettings {
 
 export const defaultSecurity: SecuritySettings = {
   enabled: true, maxRiskScore: 40, minOpportunityScore: 45, requireFullCheck: true, maxRoundTripLossPercent: 12,
+  maxTopHoldersPercent: 50, maxHolderPercent: 15, maxDevPercent: 10, maxDevTokens: 0, requireReport: true,
 };
 
 /** Emergency exits and automatic pauses. A threshold of 0 disables its rule. */
@@ -198,6 +210,22 @@ export interface ExecutionSettings {
 }
 
 export const defaultExecution: ExecutionSettings = { slippagePercent: 1, feeSOL: 0.0015 };
+
+/** How much the bot does at the same time. */
+export interface EngineSettings {
+  /** Tokens analysed side by side. */
+  workers: number;
+  /** Tokens waiting at most; the least promising of the others are set aside until there is room. */
+  queueLimit: number;
+  timeoutSeconds: number;
+  retries: number;
+  /** Requests per second the analysis may send to the private RPC. Free plans allow about ten. */
+  rpcPerSecond: number;
+  /** Real orders in progress at once, on different tokens. */
+  parallelOrders: number;
+}
+
+export const defaultEngine: EngineSettings = { workers: 12, queueLimit: 500, timeoutSeconds: 8, retries: 3, rpcPerSecond: 8, parallelOrders: 3 };
 
 export type TokenSort = 'newest' | 'volume' | 'liquidity' | 'movers' | 'detected' | 'score';
 
@@ -273,6 +301,7 @@ export interface AppSettings {
   strategy: StrategyConfig;
   security: SecuritySettings;
   guard: GuardSettings;
+  engine: EngineSettings;
   execution: ExecutionSettings;
   scanner: ScannerSettings;
   appearance: { theme: 'terminal' | 'oled'; compact: boolean };
@@ -289,6 +318,7 @@ export const defaultSettings: AppSettings = {
   strategy: defaultStrategy,
   security: defaultSecurity,
   guard: defaultGuard,
+  engine: defaultEngine,
   execution: defaultExecution,
   scanner: { minLiquidityUSD: 0, maxTokenAgeMinutes: 0, minVolumeUSD: 0, defaultSort: 'newest' },
   appearance: { theme: 'terminal', compact: false },
@@ -331,6 +361,12 @@ export function mergeSettings(saved: unknown): AppSettings {
     }
   }
   const r = out as unknown as AppSettings;
+  // A zero here would stop the analysis or flood the services.
+  const within = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(v)));
+  r.engine = {
+    workers: within(r.engine.workers, 1, 50), queueLimit: within(r.engine.queueLimit, 10, 5_000), timeoutSeconds: within(r.engine.timeoutSeconds, 2, 60),
+    retries: within(r.engine.retries, 0, 10), rpcPerSecond: within(r.engine.rpcPerSecond, 1, 200), parallelOrders: within(r.engine.parallelOrders, 1, 10),
+  };
   if (r.dataSource !== 'simulated' && r.dataSource !== 'dexscreener') r.dataSource = 'simulated';
   return r;
 }

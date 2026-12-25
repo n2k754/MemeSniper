@@ -24,6 +24,8 @@ export function Sniper() {
   const sec = s.settings.security;
   const g = s.settings.guard;
   const setSec = (fn: (c: typeof sec) => void) => s.updateSettings((x) => fn(x.security));
+  const e = s.settings.engine;
+  const setEngine = (fn: (c: typeof e) => void) => s.updateSettings((x) => fn(x.engine));
   const setGuard = (fn: (c: typeof g) => void) => s.updateSettings((x) => fn(x.guard));
   const set = (fn: (c: StrategyConfig) => void) => s.updateSettings((x) => fn(x.strategy));
   const blocker = s.botStartBlocker(selected);
@@ -97,6 +99,11 @@ export function Sniper() {
           <NumberRow label="Risque maximum" hint="0 à 100. Au-dessus, le token est rejeté" integer max={80} unit="" value={sec.maxRiskScore} onChange={(v) => setSec((x) => { x.maxRiskScore = v; })} />
           <NumberRow label="Opportunité minimum" hint="0 à 100. Plus haut = moins de trades" integer max={100} unit="" value={sec.minOpportunityScore} onChange={(v) => setSec((x) => { x.minOpportunityScore = v; })} />
           <ToggleRow label="Exiger toutes les vérifications" hint="Attend le rapport complet avant d'acheter" on={sec.requireFullCheck} onChange={(v) => setSec((x) => { x.requireFullCheck = v; })} />
+          <ToggleRow label="Exiger le rapport RugCheck" hint="Limité à 15 par minute par le service. Sans lui, la lecture directe de la blockchain suffit (RPC privé), mais les rug pulls passés du créateur ne sont plus vérifiés" on={sec.requireReport} onChange={(v) => setSec((x) => { x.requireReport = v; })} />
+          <NumberRow label="Top 10 des porteurs max" hint="Part de l'offre. 0 = pas de limite" unit="%" max={100} value={sec.maxTopHoldersPercent} onChange={(v) => setSec((x) => { x.maxTopHoldersPercent = v; })} />
+          <NumberRow label="Plus gros porteur max" hint="0 = pas de limite" unit="%" max={100} value={sec.maxHolderPercent} onChange={(v) => setSec((x) => { x.maxHolderPercent = v; })} />
+          <NumberRow label="Part du développeur max" hint="0 = pas de limite" unit="%" max={100} value={sec.maxDevPercent} onChange={(v) => setSec((x) => { x.maxDevPercent = v; })} />
+          <NumberRow label="Tokens déjà créés max" hint="Par le même développeur. 0 = pas de limite" integer unit="" value={sec.maxDevTokens} onChange={(v) => setSec((x) => { x.maxDevTokens = v; })} />
           <NumberRow label="Perte max à la revente" hint="Réel : revente simulée juste avant l'achat" unit="%" min={1} max={50} value={sec.maxRoundTripLossPercent} onChange={(v) => setSec((x) => { x.maxRoundTripLossPercent = v; })} />
         </>}
       </div>
@@ -170,11 +177,22 @@ export function Sniper() {
       <div className="card tight list">
         <NumberRow label="Liquidité min" unit="$" value={c.minLiquidityUSD} onChange={(v) => set((x) => { x.minLiquidityUSD = v; })} />
         <NumberRow label="Âge max du token" hint="0 = pas de limite" unit="min" value={c.maxTokenAgeMinutes} onChange={(v) => set((x) => { x.maxTokenAgeMinutes = v; })} />
+        <NumberRow label="Âge min du token" hint="0 = dès la première seconde" unit="min" value={c.minTokenAgeMinutes} onChange={(v) => set((x) => { x.minTokenAgeMinutes = v; })} />
         <NumberRow label="Volume 24h min" unit="$" value={c.minVolumeUSD} onChange={(v) => set((x) => { x.minVolumeUSD = v; })} />
         <NumberRow label="Hausse 5m min" unit="%" min={-100} value={c.minPriceChange5mPercent} onChange={(v) => set((x) => { x.minPriceChange5mPercent = v; })} />
         <NumberRow label="Hausse 5m max" hint="Évite les tokens déjà pumpés" unit="%" value={c.maxPriceChange5mPercent} onChange={(v) => set((x) => { x.maxPriceChange5mPercent = v; })} />
         <NumberRow label="Part d'achats min (5m)" hint="0 à 1" unit="" max={1} value={c.minBuyRatio} onChange={(v) => set((x) => { x.minBuyRatio = v; })} />
         <NumberRow label="Transactions 5m min" integer unit="" value={c.minTxns5m} onChange={(v) => set((x) => { x.minTxns5m = v; })} />
+      </div>
+
+      <SectionTitle title="Moteur d'analyse" />
+      <div className="card tight list">
+        <NumberRow label="Tokens analysés en même temps" integer min={1} max={50} unit="" value={e.workers} onChange={(v) => setEngine((x) => { x.workers = v; })} />
+        <NumberRow label="Taille de la file" hint="Pleine, elle met de côté les moins prometteurs, puis les reprend" integer min={10} max={5000} unit="" value={e.queueLimit} onChange={(v) => setEngine((x) => { x.queueLimit = v; })} />
+        <NumberRow label="Délai max par analyse" integer min={2} max={60} unit="s" value={e.timeoutSeconds} onChange={(v) => setEngine((x) => { x.timeoutSeconds = v; })} />
+        <NumberRow label="Nouveaux essais" hint="Après un échec, de plus en plus espacés" integer max={10} unit="" value={e.retries} onChange={(v) => setEngine((x) => { x.retries = v; })} />
+        <NumberRow label="Requêtes RPC par seconde" hint="Une offre gratuite en permet environ 10. Une offre payante peut monter plus haut" integer min={1} max={200} unit="" value={e.rpcPerSecond} onChange={(v) => setEngine((x) => { x.rpcPerSecond = v; })} />
+        <NumberRow label="Ordres réels en parallèle" hint="Sur des tokens différents. Les achats restent un par un" integer min={1} max={10} unit="" value={e.parallelOrders} onChange={(v) => setEngine((x) => { x.parallelOrders = v; })} />
       </div>
 
       </div>

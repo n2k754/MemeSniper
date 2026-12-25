@@ -17,7 +17,9 @@ export type ChainEvent =
   | { kind: 'pool'; mint: string; pool: string; creator: string; solLiquidity: number; at: number }
   | { kind: 'trade'; side: 'buy' | 'sell'; wallet: string; sol: number; tokens: bigint; at: number;
       /** On the launch curve the event names the token; in a pool it names the pool. */
-      mint?: string; pool?: string; creator: string; reserveSOL: number }
+      mint?: string; pool?: string; creator: string; reserveSOL: number;
+      /** Pools only: lamports per token unit once this trade is done. */
+      priceAfter?: number }
   | { kind: 'withdraw'; pool: string; wallet: string; poolPercent: number; at: number };
 
 class Reader {
@@ -87,12 +89,21 @@ const pumpEvents: Record<string, Decode> = {
 const ammTrade = (side: 'buy' | 'sell'): Decode => (r) => {
   const at = Number(r.u64()) * 1000;
   const tokens = r.u64();
-  const reserveSOL = sol(r.skip(8 * 4).u64());
+  const reserve = Number(r.skip(8 * 3).u64());
+  const reserveSOL = sol(r.u64());
   const lamports = r.u64();
   const pool = r.skip(8 * 6).key();
   const wallet = r.key();
   const creator = r.skip(32 * 4).key();
-  return { kind: 'trade', side, pool, wallet, sol: sol(lamports), tokens, at, creator, reserveSOL };
+  // Newer pools count SOL that is not in them ("virtual"), so the two reserves alone give a wrong price. The trade
+  // itself does not: what it paid per token gives the full SOL side, hence the price it leaves behind.
+  const n = Number(tokens);
+  const left = side === 'buy' ? reserve - n : reserve + n;
+  const paid = Number(lamports) / n;
+  const after = paid + ((side === 'buy' ? 1 : -1) * Number(lamports)) / left;
+  // A few units give a price that is mostly rounding.
+  const priceAfter = n > 0 && left > 0 && lamports >= 100_000n && after > 0 ? after : undefined;
+  return { kind: 'trade', side, pool, wallet, sol: sol(lamports), tokens, at, creator, reserveSOL, priceAfter };
 };
 
 const ammEvents: Record<string, Decode> = {
