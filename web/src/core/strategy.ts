@@ -32,8 +32,8 @@ export interface StrategyEvaluation {
 /** Security layer: optional so the rules can be tested alone, always given by the app. */
 export interface StrategyGate {
   verdict: (t: Token) => Verdict;
-  /** A reason to leave this position at once. */
-  alarm: (p: Position, t: Token) => string | undefined;
+  /** A reason to leave this position at once. Also asked before buying: what would be sold at once is not bought. */
+  alarm: (p: Pick<Position, 'openedAt'>, t: Token) => string | undefined;
   /** A reason to open nothing for now. */
   pause?: string;
   /** Can this price be acted on, or could it be several seconds old? Absent: always. */
@@ -205,7 +205,7 @@ export function evaluateStrategy(a: {
   const rank = (t: Token) => verdicts.get(t.address)?.opportunity.score ?? 0;
   const candidates = [...a.tokens].sort((x, y) => rank(y) - rank(x) || y.priceChange5m - x.priceChange5m);
   for (const t of candidates) {
-    const why = entryRejection(c, t, held, ledger, now) ?? verdicts.get(t.address)?.reject;
+    const why = entryRejection(c, t, held, ledger, now) ?? verdicts.get(t.address)?.reject ?? a.gate?.alarm({ openedAt: now }, t);
     if (why) {
       result.skipped[t.symbol] = why;
       result.rejected.push({ address: t.address, reason: why });

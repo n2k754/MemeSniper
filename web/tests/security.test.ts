@@ -166,6 +166,14 @@ describe('position monitoring', () => {
 });
 
 describe('entries through the security layer', () => {
+  it('never buys what it would sell at once', () => {
+    const calm = good({ address: 'calm', symbol: 'CALM' });
+    const e = run([calm], new PositionLedger('paper'), { alarm: (p) => positionAlarm(defaultGuard, p, calm, undefined, trend({ devSoldPercent: 58 }), NOW) });
+    expect(entries(e)).toEqual([]);
+    expect(e.rejected).toEqual([{ address: 'calm', reason: 'le développeur a vendu 58 % de ses tokens' }]);
+    expect(entries(run([calm], new PositionLedger('paper'), {})).length).toBe(1);
+  });
+
   it('buys the best score first and refuses the dangerous one, whatever its momentum', () => {
     const calm = good({ address: 'calm', symbol: 'CALM', priceChange5m: 20 });
     const trap = good({ address: 'trap', symbol: 'TRAP', priceChange5m: 200 }, { lpLockedPercent: 0 });

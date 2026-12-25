@@ -95,7 +95,7 @@ Fonctionnalités : 5 onglets (HOME, SCANNER, SNIPER, POSITIONS, SETTINGS), march
 cd web
 npm install
 npm run dev        # serveur local
-npm test           # 201 tests (comptabilité, stratégie, risque, détection, charge, pannes, ordres réels, mode simulation, crypto)
+npm test           # 202 tests (comptabilité, stratégie, risque, détection, charge, pannes, ordres réels, mode simulation, crypto)
 npx vitest run --config bench/vitest.config.ts --root . bench/launches   # mesures (aussi : exits, tick, real)
 npm run build      # build de production dans web/dist
 node e2e/smoke.cjs http://localhost:4173/ screenshots   # parcours complet sur iPhone émulé (après `npx vite preview`)

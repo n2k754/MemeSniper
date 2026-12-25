@@ -50,7 +50,7 @@ export function judge(s: SecuritySettings, risk: RiskReport, opportunity: Opport
 }
 
 /** A reason to leave an open position now, whatever its profit. */
-export function positionAlarm(g: GuardSettings, p: Position, t: Token, risk: RiskReport | undefined, trend: Trend, now: number): string | undefined {
+export function positionAlarm(g: GuardSettings, p: Pick<Position, 'openedAt'>, t: Token, risk: RiskReport | undefined, trend: Trend, now: number): string | undefined {
   if (!g.emergencyExit) return undefined;
   const gone = Math.max(trend.liquidityRemovedPercent, trend.withdrawnPercent);
   if (g.liquidityDropPercent > 0 && gone >= g.liquidityDropPercent) return `${pct(gone)} de la liquidité retirée`;
