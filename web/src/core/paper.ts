@@ -31,6 +31,29 @@ export const newPortfolio = (startingBalanceSOL: number, now: number): Portfolio
 export const portfolioToJSON = (s: PortfolioState): PortfolioData => ({ ...s, ledger: s.ledger.toJSON() });
 export const portfolioFromJSON = (d: PortfolioData): PortfolioState => ({ ...d, ledger: PositionLedger.fromJSON(d.ledger) });
 
+/**
+ * Versions before 1.4 opened new accounts with 14 made-up demo trades. Takes them out with the profit they
+ * showed, so that every number left comes from the bot or from the user.
+ */
+export function withoutDemo(s: PortfolioState): PortfolioState {
+  const demo = s.ledger.positions.filter((p) => p.signalId?.startsWith('demo:'));
+  if (!demo.length) return s;
+  const ids = new Set(demo.map((p) => p.id));
+  const profit = demo.reduce((sum, p) => sum + p.realizedPNLSOL, 0);
+  const lastExit = Math.max(...demo.map((p) => p.closedAt ?? p.openedAt));
+  const ledger = PositionLedger.fromJSON({
+    mode: 'paper',
+    positions: s.ledger.positions.filter((p) => !ids.has(p.id)),
+    trades: s.ledger.trades.filter((t) => !ids.has(t.positionId)),
+    processedSignalIds: [...s.ledger.processed].filter((x) => !x.startsWith('demo:')),
+  });
+  const equityHistory = [
+    { t: lastExit, equitySOL: s.startingBalanceSOL },
+    ...s.equityHistory.filter((e) => e.t > lastExit).map((e) => ({ t: e.t, equitySOL: Math.max(0, e.equitySOL - profit) })),
+  ];
+  return { ...s, ledger, cashSOL: Math.max(0, s.cashSOL - profit), equityHistory, createdAt: lastExit };
+}
+
 export interface OrderQuote {
   side: 'buy' | 'sell';
   quantity: number;

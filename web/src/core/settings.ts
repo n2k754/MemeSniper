@@ -10,6 +10,14 @@ export interface StrategyConfig {
   maxExposurePercent: number;
   takeProfitPercent: number;
   stopLossPercent: number;
+  /** Partial sales on the way to the take profit, percent of what was bought. 0 disables a step. */
+  tp1Percent: number;
+  tp1SellPercent: number;
+  tp2Percent: number;
+  tp2SellPercent: number;
+  /** Sells when the price falls this far below its peak, once trailingStartPercent of profit was reached. 0 disables. */
+  trailingStopPercent: number;
+  trailingStartPercent: number;
   /** 0 disables the rule. */
   maxHoldMinutes: number;
   /** Bot trades: sell as soon as the profit after all costs reaches quickProfitPercent. */
@@ -51,6 +59,12 @@ export const defaultStrategy: StrategyConfig = {
   maxExposurePercent: 50,
   takeProfitPercent: 60,
   stopLossPercent: 25,
+  tp1Percent: 25,
+  tp1SellPercent: 40,
+  tp2Percent: 40,
+  tp2SellPercent: 30,
+  trailingStopPercent: 15,
+  trailingStartPercent: 20,
   maxHoldMinutes: 0,
   quickSell: true,
   quickProfitPercent: 4,
@@ -83,6 +97,11 @@ export const presets: Record<'conservative' | 'default' | 'degen', StrategyConfi
     maxExposurePercent: 25,
     takeProfitPercent: 35,
     stopLossPercent: 15,
+    tp1Percent: 12,
+    tp1SellPercent: 50,
+    tp2Percent: 22,
+    trailingStopPercent: 10,
+    trailingStartPercent: 12,
     quickProfitPercent: 3,
     quickStopLossPercent: 8,
     quickMaxHoldMinutes: 10,
@@ -106,6 +125,11 @@ export const presets: Record<'conservative' | 'default' | 'degen', StrategyConfi
     maxExposurePercent: 80,
     takeProfitPercent: 120,
     stopLossPercent: 35,
+    tp1Percent: 40,
+    tp1SellPercent: 30,
+    tp2Percent: 80,
+    trailingStopPercent: 25,
+    trailingStartPercent: 40,
     quickProfitPercent: 6,
     quickStopLossPercent: 18,
     quickMaxHoldMinutes: 20,
@@ -124,6 +148,48 @@ export const presets: Record<'conservative' | 'default' | 'degen', StrategyConfi
   },
 };
 
+/** What a token must pass before the bot may buy it. */
+export interface SecuritySettings {
+  enabled: boolean;
+  /** 0…100, see core/security.ts. Critical findings always reject. */
+  maxRiskScore: number;
+  /** 0…100, see core/opportunity.ts. */
+  minOpportunityScore: number;
+  /** Refuse a token while one of the essential checks is still unknown. */
+  requireFullCheck: boolean;
+  /** Real money: a purchase whose immediate resale would lose more than this is refused. */
+  maxRoundTripLossPercent: number;
+}
+
+export const defaultSecurity: SecuritySettings = {
+  enabled: true, maxRiskScore: 40, minOpportunityScore: 45, requireFullCheck: true, maxRoundTripLossPercent: 12,
+};
+
+/** Emergency exits and automatic pauses. A threshold of 0 disables its rule. */
+export interface GuardSettings {
+  emergencyExit: boolean;
+  /** Liquidity taken out of the pool, price effect removed. */
+  liquidityDropPercent: number;
+  /** Share of sales among the transactions of the last 5 minutes. */
+  sellPressurePercent: number;
+  /** Fall of the 5-minute volume from its peak. */
+  volumeDropPercent: number;
+  /** Share of its own tokens the developer has sold. */
+  devSellPercent: number;
+  /** One sale worth this share of the pool. */
+  largeSellPercent: number;
+  /** Stop buying when this share of the active tokens is collapsing. */
+  marketCrashPercent: number;
+  /** Stop buying after this many losing trades in a row, for pauseMinutes. */
+  maxLosingStreak: number;
+  pauseMinutes: number;
+}
+
+export const defaultGuard: GuardSettings = {
+  emergencyExit: true, liquidityDropPercent: 25, sellPressurePercent: 80, volumeDropPercent: 95, devSellPercent: 50, largeSellPercent: 15,
+  marketCrashPercent: 35, maxLosingStreak: 4, pauseMinutes: 15,
+};
+
 export interface ExecutionSettings {
   /** Adverse move applied to every simulated fill, percent. */
   slippagePercent: number;
@@ -133,7 +199,7 @@ export interface ExecutionSettings {
 
 export const defaultExecution: ExecutionSettings = { slippagePercent: 1, feeSOL: 0.0015 };
 
-export type TokenSort = 'newest' | 'volume' | 'liquidity' | 'movers' | 'detected';
+export type TokenSort = 'newest' | 'volume' | 'liquidity' | 'movers' | 'detected' | 'score';
 
 export interface ScannerSettings {
   minLiquidityUSD: number;
@@ -161,6 +227,8 @@ export interface LiveSettings {
   /** The wallet stays unlocked this long after the password, then locks itself. */
   sessionMinutes: number;
   rpcURL: string;
+  /** Used when the first RPC fails. Empty = none. */
+  rpcBackupURL: string;
   jupiterBaseURL: string;
   jupiterApiKey: string;
 }
@@ -203,6 +271,8 @@ export const defaultVisual: VisualSettings = {
 export interface AppSettings {
   visual: VisualSettings;
   strategy: StrategyConfig;
+  security: SecuritySettings;
+  guard: GuardSettings;
   execution: ExecutionSettings;
   scanner: ScannerSettings;
   appearance: { theme: 'terminal' | 'oled'; compact: boolean };
@@ -211,9 +281,14 @@ export interface AppSettings {
   dataSource: DataSource;
 }
 
+/** Solana's public RPC. It answers scripts but refuses web pages and apps (HTTP 403), so real trading needs a private one. */
+export const PUBLIC_RPC = 'https://api.mainnet-beta.solana.com';
+
 export const defaultSettings: AppSettings = {
   visual: defaultVisual,
   strategy: defaultStrategy,
+  security: defaultSecurity,
+  guard: defaultGuard,
   execution: defaultExecution,
   scanner: { minLiquidityUSD: 0, maxTokenAgeMinutes: 0, minVolumeUSD: 0, defaultSort: 'newest' },
   appearance: { theme: 'terminal', compact: false },
@@ -228,7 +303,8 @@ export const defaultSettings: AppSettings = {
     slippageBps: 300,
     maxPriorityFeeLamports: 1_000_000,
     sessionMinutes: 30,
-    rpcURL: 'https://api.mainnet-beta.solana.com',
+    rpcURL: PUBLIC_RPC,
+    rpcBackupURL: '',
     jupiterBaseURL: 'https://lite-api.jup.ag/swap/v1',
     jupiterApiKey: '',
   },

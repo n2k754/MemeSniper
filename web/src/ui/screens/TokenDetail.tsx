@@ -3,13 +3,13 @@ import type { LiveOrderPreview } from '../../app/live';
 import { useStore } from '../../app/store';
 import { fmtAge, fmtCompact, fmtPrice, fmtSol, fmtUsdCompact } from '../../core/format';
 import { assessGem } from '../../core/gem';
-import { overallRisk, riskIndicators } from '../../core/risk';
+import { bandColor, bandTitle, type Severity } from '../../core/security';
 import type { Position, Token, TradingMode } from '../../core/types';
 import { entryPrice, unrealizedPNL, unrealizedPNLPercent } from '../../core/types';
 import { PriceChart, chartRanges, type ChartRange, type TradeMarker } from '../components/charts';
 import { IconExternal } from '../components/icons';
 import { PositionRow } from '../components/rows';
-import { Empty, ModeTag, Pct, Pnl, RiskTag, Segmented, Sheet, SourceTag, Stat, TokenAvatar } from '../components/ui';
+import { Empty, ModeTag, Pct, Pnl, Segmented, Sheet, SourceTag, Stat, TokenAvatar } from '../components/ui';
 import { LiveConfirmSheet } from './WalletSheets';
 
 export function TokenDetail({ address, onClose }: { address: string; onClose: () => void }) {
@@ -18,7 +18,7 @@ export function TokenDetail({ address, onClose }: { address: string; onClose: ()
   const token = s.market.token(address);
   const paperPos = s.paper.state.ledger.openPosition(address);
   const livePos = s.live.ledger.openPosition(address);
-  const ref = token ?? paperPos?.token ?? livePos?.token ?? [...s.paper.state.ledger.trades, ...s.live.ledger.trades].find((t) => t.token.address === address)?.token;
+  const ref = token ?? paperPos?.token ?? livePos?.token ?? [...s.paper.state.ledger.trades, ...s.live.ledger.trades].find((t) => t.token.address === address)?.token ?? s.detections.get(address);
   const [range, setRange] = useState<ChartRange>('15m');
   const history = s.market.history(address);
   const trades = useMemo(
@@ -33,7 +33,7 @@ export function TokenDetail({ address, onClose }: { address: string; onClose: ()
     <Sheet full onClose={onClose} title={<span className="row"><TokenAvatar token={{ ...ref, imageUrl: token?.imageUrl }} size={30} /> <span className="ellipsis">{ref.symbol}</span></span>}
       right={token && <SourceTag source={token.source} />}>
       {!token ? (
-        <div className="banner amber">Ce token n'est plus dans le flux de données {s.market.source === 'simulated' ? 'simulé' : 'live'} : pas de prix en direct.</div>
+        <div className="banner amber">{s.detections.get(address)?.reason ? `Non acheté : ${s.detections.get(address)!.reason}. ` : ''}Ce token n'est pas dans le flux de données {s.market.source === 'simulated' ? 'simulé' : 'live'} : pas de prix en direct.</div>
       ) : (
         <>
           <div>
@@ -61,21 +61,8 @@ export function TokenDetail({ address, onClose }: { address: string; onClose: ()
             <Stat label="Volume 5m" value={fmtUsdCompact(token.volume5mUSD)} />
             <Stat label="Txns 5m" value={<><span className="up">{token.txns5m.buys}</span>/<span className="down">{token.txns5m.sells}</span></>} />
           </div>
+          <SecurityCard token={token} />
           <GemCard token={token} now={now} />
-          <div className="card tight">
-            <div className="row between" style={{ padding: '10px var(--pad)' }}>
-              <span className="micro">Indicateurs de risque</span>
-              <RiskTag level={overallRisk(token, now)} />
-            </div>
-            <div className="list" style={{ borderTop: '1px solid var(--border)' }}>
-              {riskIndicators(token, now).map((r) => (
-                <div key={r.title} className="risk-row">
-                  <div className="grow"><div className="small">{r.title}</div><div className="tiny muted">{r.detail}</div></div>
-                  <RiskTag level={r.level} />
-                </div>
-              ))}
-            </div>
-          </div>
         </>
       )}
       {[livePos, paperPos].filter(Boolean).map((p) => (
@@ -93,6 +80,48 @@ export function TokenDetail({ address, onClose }: { address: string; onClose: ()
         {token?.source === 'simulated' && <div className="tiny muted" style={{ marginTop: 6 }}>Token fictif généré par le simulateur : il n'existe pas sur la blockchain.</div>}
       </div>
     </Sheet>
+  );
+}
+
+const severityLabel: Record<Severity, [string, string]> = {
+  critical: ['CRITIQUE', 'red'], bad: ['MAUVAIS', 'red'], warn: ['ATTENTION', 'amber'], unknown: ['INCONNU', 'gray'], ok: ['RIEN VU', 'green'],
+};
+
+function SecurityCard({ token }: { token: Token }) {
+  const s = useStore();
+  const { risk, opportunity, reject } = s.verdict(token);
+  const f = token.security;
+  return (
+    <>
+      <div className="card tight">
+        <div style={{ padding: '12px var(--pad)' }}>
+          <div className="row between"><span className="micro">Risque de rug pull</span><span className={`tag ${bandColor[risk.band]}`}>{bandTitle[risk.band]}</span></div>
+          <div className="row" style={{ alignItems: 'baseline', marginTop: 6 }}><span className="num bold" style={{ fontSize: 26 }}>{risk.score}</span><span className="muted small">/100</span></div>
+          <div className="meter"><i className={bandColor[risk.band]} style={{ width: `${risk.score}%` }} /></div>
+          <div className="tiny muted" style={{ marginTop: 8 }}>
+            {token.source === 'simulated' ? 'Données de sécurité inventées par le simulateur.' : f ? `Sources : ${f.sources.map((x) => ({ jupiter: 'Jupiter', rugcheck: 'RugCheck', rpc: 'blockchain', simulator: 'simulateur' })[x]).join(', ') || 'blockchain'}.` : 'Analyse en cours.'}
+            {' '}Un score bas veut dire que peu de signes ont été détectés, jamais que le token est sûr.
+          </div>
+          <div className={`banner ${reject ? 'red' : 'green'}`} style={{ marginTop: 10 }}>{reject ? `Le bot n'achète pas : ${reject}.` : 'Passe les seuils de sécurité du bot.'}</div>
+        </div>
+        <div className="list" style={{ borderTop: '1px solid var(--border)' }}>
+          {risk.findings.map((r) => (
+            <div key={r.title} className="risk-row">
+              <div className="grow"><div className="small">{r.title}</div><div className="tiny muted">{r.detail}</div></div>
+              {r.points > 0 && <span className="tiny muted num">+{r.points}</span>}
+              <span className={`tag ${severityLabel[r.severity][1]}`}>{severityLabel[r.severity][0]}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="card">
+        <div className="row between"><span className="micro">Score d'opportunité</span><span className="num bold">{opportunity.score}/100</span></div>
+        {opportunity.parts.map((p) => (
+          <div key={p.title} className="part"><span>{p.title}</span><div className="meter"><i className={p.points < 0 ? 'red' : 'blue'} style={{ width: `${p.max ? (p.points / p.max) * 100 : Math.min(100, -p.points * 2)}%` }} /></div><b className="num">{p.points}</b></div>
+        ))}
+        <div className="tiny muted" style={{ marginTop: 8 }}>Sert à comparer les tokens entre eux. Ce n'est pas une prédiction de prix.</div>
+      </div>
+    </>
   );
 }
 
@@ -149,7 +178,7 @@ function TradePanel({ token, paperPos, livePos }: { token: Token; paperPos?: Pos
     }
     setBusy(true);
     try {
-      setPreview(await s.live.prepareBuy(token, value, false));
+      setPreview(await s.live.prepareBuy(token, value, false, s.settings.security.maxRoundTripLossPercent));
     } catch (e) {
       setError((e as Error).message);
     } finally {

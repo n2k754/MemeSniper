@@ -88,13 +88,17 @@ export class PositionLedger {
     if (p && isOpen(p) && !p.gem) p.gem = { since: at, score, peakPriceSOL: priceSOL, recovered: false };
   }
 
-  /** Raises the peak of every open gem. Returns true if one changed. */
+  /** Raises the peak price of every open position. Returns true if one changed. */
   trackPeaks(prices: Record<string, number>) {
     let changed = false;
     for (const p of this.positions) {
-      if (!p.gem || !isOpen(p)) continue;
+      if (!isOpen(p)) continue;
       const price = prices[p.token.address];
-      if (price > p.gem.peakPriceSOL) {
+      if (price > (p.peakPriceSOL ?? 0)) {
+        p.peakPriceSOL = price;
+        changed = true;
+      }
+      if (p.gem && price > p.gem.peakPriceSOL) {
         p.gem.peakPriceSOL = price;
         changed = true;
       }
@@ -207,6 +211,7 @@ export class PositionLedger {
     pos.realizedPNLSOL += realized;
     pos.feesPaidSOL += fee;
     if (pos.gem && a.reason === 'gemRecover') pos.gem.recovered = true;
+    if (a.reason === 'takeProfitStep') pos.tpSteps = (pos.tpSteps ?? 0) + 1;
     if (full) {
       pos.status = 'closed';
       pos.closedAt = a.at;

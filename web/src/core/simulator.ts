@@ -62,12 +62,15 @@ export class MarketSimulator {
   launchProbability = 0.05;
   maxTokens = 60;
   private rng: SeededRandom;
+  /** Separate draws, so the extra safety facts do not change the simulated prices. */
+  private factRng: SeededRandom;
   private sims = new Map<string, SimToken>();
   private order: string[] = [];
   private lastTick: number;
 
   constructor(seed: number, now: number, initialTokenCount = 16) {
     this.rng = new SeededRandom(seed);
+    this.factRng = new SeededRandom(seed ^ 0x5eed);
     // Whole seconds so ticks line up.
     this.lastTick = Math.floor(now / 1000) * 1000;
     for (let i = 0; i < initialTokenCount; i++) {
@@ -137,6 +140,13 @@ export class MarketSimulator {
       volume24hUSD: 0, volume5mUSD: 0, priceChange5m: 0, priceChange1h: 0, priceChange24h: 0,
       txns5m: { buys: 0, sells: 0 }, txns24h: { buys: 0, sells: 0 }, source: 'simulated',
       topHoldersPercent: r.range(12, 55), mintAuthorityRevoked: r.chance(0.85), freezeAuthorityRevoked: r.chance(0.9), lpBurned: r.chance(0.7),
+    };
+    const q = this.factRng;
+    token.security = {
+      checkedAt: createdAt, deepAt: createdAt, sources: ['simulator'], mintAuthorityRevoked: token.mintAuthorityRevoked, freezeAuthorityRevoked: token.freezeAuthorityRevoked,
+      lpLockedPercent: token.lpBurned ? 100 : q.range(0, 60), topHoldersPercent: token.topHoldersPercent, topHolderPercent: token.topHoldersPercent! * q.range(0.12, 0.45),
+      holderCount: q.int(40, 1_500), devPercent: q.chance(0.6) ? q.range(0, 2) : q.range(2, 25), devMints: q.chance(0.7) ? q.int(1, 5) : q.int(6, 200),
+      devRugged: q.chance(0.08), traps: q.chance(0.05) ? ['le créateur peut bloquer tous les transferts'] : [], transferFeePercent: 0, sellable: true,
     };
     const sim: SimToken = {
       token, price: priceSOL, liquidity, regime: 'launch', regimeSecondsLeft: r.int(30, 120), launchPriceSOL: priceSOL, launchLiquidityUSD: liquidity,

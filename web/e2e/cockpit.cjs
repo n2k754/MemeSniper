@@ -119,7 +119,14 @@ const step = (n) => console.log('✓', n);
   await page.waitForSelector('.ck-stage canvas');
   await page.waitForTimeout(2500);
 
-  // The demo positions are old, so the bot sells them at once: the big number must equal the ledger.
+  // Loose rules so the bot buys at once and sells after a second: the big number must equal the ledger.
+  await page.evaluate(() => localStorage.setItem('ms.settings', JSON.stringify({
+    security: { enabled: false },
+    strategy: { minLiquidityUSD: 0, minVolumeUSD: 0, maxTokenAgeMinutes: 0, minPriceChange5mPercent: -100, minBuyRatio: 0, minTxns5m: 0, quickMaxHoldMinutes: 0.02, gemEnabled: false },
+  })));
+  await page.reload();
+  await page.waitForSelector('.ck-stage canvas');
+  await page.waitForTimeout(1500);
   await page.evaluate(() => {
     window.shown = [];
     new MutationObserver(() => {

@@ -21,7 +21,7 @@ const tabs: { id: Tab; label: string; icon: JSX.Element }[] = [
 
 const noticeColor: Record<NoticeKind, string> = {
   newToken: 'var(--blue)', opened: 'var(--green)', closed: 'var(--text2)', takeProfit: 'var(--green)', stopLoss: 'var(--red)',
-  botStarted: 'var(--green)', botStopped: 'var(--amber)', dailyLimit: 'var(--amber)', error: 'var(--red)', live: 'var(--red)', gem: 'var(--purple)',
+  botStarted: 'var(--green)', botStopped: 'var(--amber)', dailyLimit: 'var(--amber)', error: 'var(--red)', live: 'var(--red)', gem: 'var(--purple)', emergency: 'var(--red)',
 };
 
 /** Sidebar footer, PC layout only. */

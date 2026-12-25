@@ -2,10 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { MarketSimulator } from '../src/core/simulator';
 import { tokensFromPairs, WSOL_MINT, type DexPair } from '../src/data/dexscreener';
 import { fmtPrice, fmtSignedSol, fmtPercent, fmtUsdCompact, fmtAge } from '../src/core/format';
-import { riskIndicators, overallRisk } from '../src/core/risk';
+import { assessRisk } from '../src/core/security';
 import { mergeSettings, defaultSettings } from '../src/core/settings';
-import { makeDemoState } from '../src/core/demo';
-import { computeMetrics } from '../src/core/metrics';
+import { newPortfolio, PaperTradingEngine, withoutDemo } from '../src/core/paper';
 import { NOW, token } from './fixtures';
 
 describe('MarketSimulator', () => {
@@ -93,8 +92,9 @@ describe('formatting, risk, settings, demo', () => {
 
   it('reports unknown risk inputs as unknown', () => {
     const live = token('L', { source: 'dexscreener' });
-    expect(riskIndicators(live, NOW).filter((i) => i.level === 'unknown').length).toBe(4);
-    expect(overallRisk(token('X', { liquidityUSD: 500, createdAt: NOW - 60_000 }), NOW)).toBe('high');
+    expect(assessRisk(live, NOW).missing.length).toBe(5);
+    expect(assessRisk(live, NOW).score).toBeGreaterThan(40);
+    expect(assessRisk(token('X', { liquidityUSD: 500, createdAt: NOW - 60_000 }), NOW).score).toBeGreaterThan(60);
   });
 
   it('merges saved settings tolerantly', () => {
@@ -106,14 +106,17 @@ describe('formatting, risk, settings, demo', () => {
     expect(mergeSettings(null)).toEqual(defaultSettings);
   });
 
-  it('demo history obeys the accounting', () => {
-    const sim = new MarketSimulator(9, NOW);
-    const st = makeDemoState(10, sim.tokens, defaultSettings.execution, NOW);
-    expect(st.ledger.closedPositions.length).toBeGreaterThan(3);
-    expect(st.ledger.openPositions.length).toBe(3);
-    const m = computeMetrics(st, Object.fromEntries(sim.tokens.map((t) => [t.address, t.priceSOL])), NOW);
-    const invested = st.ledger.openPositions.reduce((s, p) => s + p.costBasisSOL, 0);
-    expect(m.cashSOL + invested - m.realizedPNLSOL).toBeCloseTo(10, 9);
-    expect(st.ledger.trades.every((t) => t.token.address.startsWith('SIM'))).toBe(true);
+  it('removes the demo trades of older versions, with the profit they showed', () => {
+    const e = new PaperTradingEngine(newPortfolio(10, NOW - 9e6), defaultSettings.execution);
+    e.buy({ address: 'SIMdemo', symbol: 'D', name: 'D' }, 1, 1e-6, 'strategyEntry', 'demo:SIMdemo', NOW - 8e6);
+    e.sellFraction(e.state.ledger.positions[0].id, 1, 3e-6, 'takeProfit', NOW - 7e6);
+    e.buy({ address: 'SIMreal', symbol: 'R', name: 'R' }, 1, 1e-6, 'manual', undefined, NOW - 6e6);
+    e.sellFraction(e.state.ledger.positions[1].id, 1, 0.9e-6, 'manual', NOW - 5e6);
+    expect(e.state.cashSOL).toBeGreaterThan(11.5);
+    const clean = withoutDemo(e.state);
+    expect(clean.ledger.positions.map((p) => p.token.symbol)).toEqual(['R']);
+    expect(clean.ledger.trades.length).toBe(2);
+    expect(clean.cashSOL).toBeCloseTo(10 + clean.ledger.positions[0].realizedPNLSOL, 9);
+    expect(withoutDemo(clean)).toBe(clean);
   });
 });

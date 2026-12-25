@@ -1,7 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { fmtPercent, fmtSignedSol } from '../../core/format';
-import type { RiskLevel } from '../../core/risk';
-import { riskTitle } from '../../core/risk';
 import type { DataSource, Token, TradingMode } from '../../core/types';
 import { IconClose } from './icons';
 
@@ -31,10 +29,6 @@ export const SourceTag = ({ source }: { source: DataSource }) =>
 
 export const ModeTag = ({ mode }: { mode: TradingMode }) =>
   mode === 'paper' ? <Tag color="purple">PAPER</Tag> : <Tag color="red">RÉEL</Tag>;
-
-export const RiskTag = ({ level }: { level: RiskLevel }) => (
-  <Tag color={level === 'low' ? 'green' : level === 'medium' ? 'amber' : level === 'high' ? 'red' : 'gray'}>{riskTitle[level]}</Tag>
-);
 
 const avatarColors = ['#00E599', '#4C8DFF', '#9B7BFF', '#FFB547', '#FF465C', '#38D9F5', '#F97AD8'];
 

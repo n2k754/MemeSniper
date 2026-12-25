@@ -29,6 +29,13 @@ export function Settings() {
   const setLive = (fn: (x: LiveSettings) => void) => s.updateSettings((x) => fn(x.live));
   const standalone = typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone);
 
+  const exportHistory = () => {
+    const url = URL.createObjectURL(new Blob([s.exportHistory()], { type: 'application/json' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: `memesniper-${new Date().toISOString().slice(0, 10)}.json` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  };
+
   return (
     <div className="screen">
       <div className="header"><h1>Réglages</h1></div>
@@ -76,7 +83,6 @@ export function Settings() {
           <NumberRow label="Slippage" hint="100 bps = 1 %" integer min={10} max={5000} unit="bps" value={l.slippageBps} onChange={(v) => setLive((x) => { x.slippageBps = v; })} />
           <NumberRow label="Frais de priorité max" hint="1 000 000 lamports = 0.001 SOL" integer max={50_000_000} unit="lam." value={l.maxPriorityFeeLamports} onChange={(v) => setLive((x) => { x.maxPriorityFeeLamports = v; })} />
           <NumberRow label="Durée de déverrouillage" integer min={1} max={desktop ? 1440 : 240} unit="min" value={l.sessionMinutes} onChange={(v) => setLive((x) => { x.sessionMinutes = v; })} />
-          <TextRow label="RPC Solana (un RPC privé type Helius est recommandé)" value={l.rpcURL} onChange={(v) => setLive((x) => { x.rpcURL = v || defaultSettings.live.rpcURL; })} />
           <TextRow label="API Jupiter" value={l.jupiterBaseURL} onChange={(v) => setLive((x) => { x.jupiterBaseURL = v || defaultSettings.live.jupiterBaseURL; })} />
           <TextRow label="Clé API Jupiter (recommandée, gratuite sur portal.jup.ag)" secret value={l.jupiterApiKey} placeholder="Aucune" onChange={(v) => setLive((x) => { x.jupiterApiKey = v; })} />
         </>}
@@ -90,7 +96,21 @@ export function Settings() {
         options={[{ value: 'simulated', label: 'Simulateur' }, { value: 'dexscreener', label: 'DexScreener live' }]} />
       <div className="tiny muted">{s.settings.dataSource === 'simulated'
         ? "Marché fictif généré sur l'appareil, étiqueté SIMULÉ. Parfait pour tester le bot sans risque."
-        : 'Vrais tokens Solana récents, via l’API publique DexScreener, rafraîchis toutes les 5 s (positions ouvertes : 1,5 s). Le paper trading reste possible sur ces prix.'}</div>
+        : 'Vrais tokens Solana récents : prix DexScreener toutes les 5 s (positions ouvertes : 1,5 s), nouveautés et sécurité par Jupiter et RugCheck. Le paper trading reste possible sur ces prix.'}</div>
+
+      <SectionTitle title="Connexion Solana" />
+      <div className="card tight list">
+        <TextRow label="Votre RPC Solana" secret={s.hasPrivateRpc} value={s.hasPrivateRpc ? l.rpcURL : ''} placeholder="https://mainnet.helius-rpc.com/?api-key=…" onChange={(v) => setLive((x) => { x.rpcURL = v.trim() || defaultSettings.live.rpcURL; })} />
+        <TextRow label="RPC de secours (facultatif)" secret={!!l.rpcBackupURL} value={l.rpcBackupURL} placeholder="Aucun" onChange={(v) => setLive((x) => { x.rpcBackupURL = v.trim(); })} />
+        <div className="param">
+          <div className="grow">
+            <div className="label">{s.live.rpcState.ok ? `Connecté${s.live.rpcState.ms ? ` · ${s.live.rpcState.ms} ms` : ''}` : s.live.rpcState.ok === false ? 'Ne répond pas' : 'Pas encore testé'}</div>
+            <div className="hint">{s.live.rpcState.ok === false ? s.live.rpcState.error : s.stream.state === 'live' ? `Écoute en direct : ${s.stream.events} événements` : 'Détection en direct dès que la source est DexScreener'}</div>
+          </div>
+          <button className="btn sm" onClick={() => void s.live.checkRpc()}>Tester</button>
+        </div>
+      </div>
+      {!s.hasPrivateRpc && <div className="banner amber">Le RPC public de Solana refuse les applications. Sans RPC à vous, le trading réel et la détection en direct ne fonctionnent pas. Un compte gratuit chez helius.dev suffit pour commencer.</div>}
 
       <SectionTitle title="Exécution simulée" />
       <div className="card tight list">
@@ -136,10 +156,18 @@ export function Settings() {
         </>
       )}
 
+      <SectionTitle title="Historique" />
+      <div className="card tight list">
+        <div className="param">
+          <div className="grow"><div className="label">Exporter tout l'historique</div><div className="hint">Trades, décisions et tokens détectés. Aucune clé dans le fichier.</div></div>
+          <button className="btn sm" onClick={exportHistory}>Exporter</button>
+        </div>
+      </div>
+
       <SectionTitle title="À propos" />
       <div className="card tiny muted col">
-        <div>MEME SNIPER · {desktop ? `app PC v${desktop.version}` : 'web app v1.3'}</div>
-        <div>Toutes les données (réglages, historique, wallet chiffré) restent {desktop ? 'sur ce PC' : 'dans le stockage de ce navigateur'}. Rien n'est envoyé à un serveur, sauf les requêtes de marché (DexScreener) et, en mode réel, vers Jupiter et votre RPC Solana.</div>
+        <div>MEME SNIPER · {desktop ? `app PC v${desktop.version}` : 'web app v1.4'}</div>
+        <div>Toutes les données (réglages, historique, wallet chiffré) restent {desktop ? 'sur ce PC' : 'dans le stockage de ce navigateur'}. Rien n'est envoyé à un serveur, sauf les requêtes de marché et de sécurité (DexScreener, Jupiter, RugCheck, avec les adresses des tokens) et, si vous l'ajoutez, vers votre RPC Solana.</div>
         <div>Les données simulées sont toujours étiquetées SIMULÉ et ne sont jamais présentées comme réelles.</div>
       </div>
 

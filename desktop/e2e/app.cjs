@@ -32,6 +32,18 @@ const quit = async (a) => { await a.evaluate(({ BrowserWindow }) => BrowserWindo
   await page.screenshot({ path: `${OUT}/pc-1-home.png` });
   step('PC layout in a secure, isolated window');
 
+  // A first paper position: the dashboard ties it to the particles.
+  check(await page.getByText('Aucune position ouverte.').isVisible(), 'a new account must start without invented trades');
+  await page.getByRole('button', { name: 'SCANNER' }).click();
+  await page.waitForSelector('.term-row:not(.term-head)');
+  await page.locator('.term-row:not(.term-head)').first().click();
+  await page.getByRole('button', { name: /^Acheter / }).click();
+  await page.waitForSelector('.toast');
+  await page.getByRole('button', { name: 'Fermer' }).click();
+  await page.getByRole('button', { name: 'HOME' }).click();
+  await page.waitForSelector('.ck-lines line', { state: 'attached' });
+  await page.waitForTimeout(600);
+
   // The particle dashboard draws, and rests while the window is minimized.
   check(!(await page.locator('.ck-nogl').count()), 'no particles: ' + (await page.locator('.ck-nogl').allInnerTexts()));
   const drawing = () => page.evaluate(async () => {
@@ -77,8 +89,8 @@ const quit = async (a) => { await a.evaluate(({ BrowserWindow }) => BrowserWindo
   step('wallet imported and encrypted');
 
   await page.getByRole('button', { name: 'SCANNER' }).click();
-  await page.waitForSelector('.token-row');
-  await page.locator('.token-row').first().click();
+  await page.waitForSelector('.term-row:not(.term-head)');
+  await page.locator('.term-row:not(.term-head)').first().click();
   await page.waitForSelector('.sheet .chart');
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${OUT}/pc-3-scanner.png` });

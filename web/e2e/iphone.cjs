@@ -35,11 +35,11 @@ const step = (n) => console.log('✓', n);
     await p.screenshot({ path: `${OUT}/${slug}.png` });
     const fit = await p.evaluate(() => {
       const r = (q) => document.querySelector(q).getBoundingClientRect();
-      const small = [...document.querySelectorAll('.ck-stage button:not(.ck-label), .ck-run, .ck-bell')].filter((b) => b.getBoundingClientRect().height < 36).map((b) => b.textContent);
+      const small = [...document.querySelectorAll('.ck-stage button:not(.ck-label), .ck-run, .ck-bell, .ck-sos')].filter((b) => b.getBoundingClientRect().height < 36).map((b) => b.textContent);
       return { tools: r('.ck-tools').bottom, nav: r('.nav').top, top: r('.ck-top').height, stage: r('.ck-stage').height, wide: document.querySelector('.ck').scrollWidth > innerWidth, small,
-        run: r('.ck-run').right <= innerWidth, bell: r('.ck-bell').right <= innerWidth };
+        run: r('.ck-run').right <= innerWidth, bell: r('.ck-bell').right <= innerWidth, sos: r('.ck-sos').right <= innerWidth };
     });
-    check(fit.tools <= fit.nav && fit.stage >= 300 && fit.top < 140 && !fit.wide && !fit.small.length && fit.run && fit.bell, `${name}: ${JSON.stringify(fit)}`);
+    check(fit.tools <= fit.nav && fit.stage >= 300 && fit.top < 155 && !fit.wide && !fit.small.length && fit.run && fit.bell && fit.sos, `${name}: ${JSON.stringify(fit)}`);
     step(`${name}: everything on one screen, sculpture ${Math.round(fit.stage)} px high`);
 
     if (name === 'iPhone 14 Pro') {

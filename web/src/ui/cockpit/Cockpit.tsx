@@ -1,3 +1,4 @@
+import { EmergencyButton } from '../components/Emergency';
 import '@fontsource-variable/martian-mono/wdth.css';
 import './cockpit.css';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent } from 'react';
@@ -311,6 +312,8 @@ export function Cockpit() {
           <button className={`ck-run ${s.bot.running ? 'stop' : live ? 'real' : ''}`} onClick={toggleBot} aria-label={s.bot.running ? 'Arrêter le bot' : 'Démarrer le bot'}>
             {s.bot.running ? `Stop · ${fmtDuration(now - s.bot.startedAt)}` : live ? 'Démarrer en réel' : 'Démarrer'}
           </button>
+          {s.halt ? <button className="ck-sos on" onClick={() => s.setTab('sniper')}>Arrêt actif</button>
+            : <EmergencyButton className="ck-sos" label="Urgence" />}
           <button className="ck-bell" aria-label="Notifications" onClick={() => s.setNotificationsOpen(true)}>
             <IconBell />{s.unreadCount > 0 && <i>{s.unreadCount > 99 ? '99+' : s.unreadCount}</i>}
           </button>
@@ -426,7 +429,7 @@ export function Cockpit() {
         <h2>Journal du bot</h2>
         {s.bot.log.length === 0 && <div className="ck-none">Démarrez le bot pour voir ses décisions.</div>}
         {s.bot.log.slice(0, 40).map((l) => (
-          <div key={l.id} className="ck-line"><time>{fmtTime(l.at)}</time><span className={l.kind === 'error' ? 'down' : l.kind === 'gem' || l.kind === 'entry' ? 'acc' : ''}>{l.text}</span></div>
+          <div key={l.id} className="ck-line"><time>{fmtTime(l.at)}</time><span className={l.kind === 'error' || l.kind === 'emergency' ? 'down' : l.kind === 'gem' || l.kind === 'entry' ? 'acc' : ''}>{l.text}</span></div>
         ))}
       </section>
 

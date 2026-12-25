@@ -1,4 +1,4 @@
-import { defaultFetcher, getJSON, postJSON, HttpError, type Fetcher } from './http';
+import { defaultFetcher, getJSON, postJSON, HttpError, RateGate, withRetry, type Fetcher } from './http';
 
 export interface JupiterQuote {
   inputMint: string;
@@ -32,6 +32,9 @@ export function parseQuote(raw: unknown): JupiterQuote {
   }
 }
 
+/** One allowance for everything asked from Jupiter: 5 requests per 10 s without a key (measured on their headers). */
+export const jupiterGate = new RateGate(5, 10_000, 2);
+
 /** Jupiter Swap API v1: builds unsigned swap transactions. Signing happens on this device. */
 export class JupiterClient {
   constructor(public baseURL: string, public apiKey = '', private fetcher: Fetcher = defaultFetcher) {}
@@ -49,20 +52,22 @@ export class JupiterClient {
     const q = new URLSearchParams({
       inputMint, outputMint, amount: amount.toString(), slippageBps: String(slippageBps), restrictIntermediateTokens: 'true',
     });
+    await jupiterGate.take();
     return parseQuote(await getJSON(this.fetcher, `${this.url('quote')}?${q}`, this.headers));
   }
 
-  /** Base64 unsigned transaction for `quote`, paid and signed by `userPublicKey`. */
-  async swapTransaction(quote: JupiterQuote, userPublicKey: string, maxPriorityFeeLamports: number): Promise<string> {
-    const r = await postJSON<{ swapTransaction: string }>(this.fetcher, this.url('swap'), {
+  /** Unsigned transaction for `quote`, paid and signed by `userPublicKey`. Building one sends nothing, so it may be repeated. */
+  async swapTransaction(quote: JupiterQuote, userPublicKey: string, maxPriorityFeeLamports: number): Promise<{ base64: string; lastValidBlockHeight?: number }> {
+    await jupiterGate.take();
+    const r = await withRetry(() => postJSON<{ swapTransaction: string; lastValidBlockHeight?: number }>(this.fetcher, this.url('swap'), {
       quoteResponse: quote.raw,
       userPublicKey,
       wrapAndUnwrapSol: true,
       dynamicComputeUnitLimit: true,
       dynamicSlippage: false,
       prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports: maxPriorityFeeLamports, priorityLevel: 'veryHigh' } },
-    }, this.headers);
+    }, this.headers));
     if (typeof r.swapTransaction !== 'string') throw new HttpError(0, 'Réponse Jupiter invalide.');
-    return r.swapTransaction;
+    return { base64: r.swapTransaction, lastValidBlockHeight: typeof r.lastValidBlockHeight === 'number' ? r.lastValidBlockHeight : undefined };
   }
 }

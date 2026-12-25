@@ -1,3 +1,4 @@
+import type { Verdict } from './guardian';
 import type { PositionLedger } from './ledger';
 import { assessGem } from './gem';
 import type { ExecutionSettings, StrategyConfig } from './settings';
@@ -8,7 +9,7 @@ import { breakEvenPrice, buyRatio, entryPrice, marketValue, startOfDay, tokenAge
 export type StrategyAction =
   | { kind: 'enter'; token: TokenRef; amountSOL: number; priceSOL: number; signalId: string }
   /** `fraction` of the open quantity, 1 = everything. */
-  | { kind: 'exit'; positionId: string; priceSOL: number; reason: TradeReason; fraction: number }
+  | { kind: 'exit'; positionId: string; priceSOL: number; reason: TradeReason; fraction: number; note?: string }
   /** Profitable, but kept as a potential big runner. */
   | { kind: 'keepGem'; positionId: string; priceSOL: number; score: number; reasons: string[] };
 
@@ -18,6 +19,19 @@ export interface StrategyEvaluation {
   eligibleCount: number;
   /** Why candidates were skipped, keyed by symbol. */
   skipped: Record<string, string>;
+  /** Same, by address, for the token database. */
+  rejected: { address: string; reason: string }[];
+  /** Why no position can be opened at the moment. */
+  paused?: string;
+}
+
+/** Security layer: optional so the rules can be tested alone, always given by the app. */
+export interface StrategyGate {
+  verdict: (t: Token) => Verdict;
+  /** A reason to leave this position at once. */
+  alarm: (p: Position, t: Token) => string | undefined;
+  /** A reason to open nothing for now. */
+  pause?: string;
 }
 
 export const entrySignalId = (t: { address: string }) => `entry:${t.address}`;
@@ -35,16 +49,29 @@ export const netProceeds = (p: Position, price: number, x: ExecutionSettings) =>
 export const netProfitPercent = (p: Position, price: number, x: ExecutionSettings) =>
   p.costBasisSOL > 0 ? (netProceeds(p, price, x) / p.costBasisSOL - 1) * 100 : 0;
 
-type Exit = { reason: TradeReason; fraction: number };
+type Exit = { reason: TradeReason; fraction: number; note?: string };
 
 /** The fast rules cover the bot's own trades. Positions opened by hand keep the classic rules. */
 export const isQuick = (c: StrategyConfig, p: Position) => c.quickSell && p.openedBy === 'strategyEntry';
 
-/** Classic take profit, stop loss and max hold. */
+/** The next partial take profit, as a share of what is still held. */
+function stepExit(c: StrategyConfig, p: Position, pnl: number): Exit | undefined {
+  const step = ([[c.tp1Percent, c.tp1SellPercent], [c.tp2Percent, c.tp2SellPercent]] as const)[p.tpSteps ?? 0];
+  if (!step || !(step[0] > 0 && step[1] > 0) || pnl < step[0]) return undefined;
+  return { reason: 'takeProfitStep', fraction: Math.min(1, ((step[1] / 100) * p.boughtQuantity) / p.quantity) };
+}
+
+/** Classic take profit levels, stop loss, trailing stop and max hold. */
 function classicExit(c: StrategyConfig, p: Position, price: number, now: number): Exit | undefined {
   const pnl = unrealizedPNLPercent(p, price);
   if (c.takeProfitPercent > 0 && pnl >= c.takeProfitPercent) return { reason: 'takeProfit', fraction: 1 };
   if (c.stopLossPercent > 0 && pnl <= -c.stopLossPercent) return { reason: 'stopLoss', fraction: 1 };
+  if (c.trailingStopPercent > 0) {
+    const peak = Math.max(p.peakPriceSOL ?? 0, price);
+    if (peak >= breakEvenPrice(p) * (1 + c.trailingStartPercent / 100) && price <= peak * (1 - c.trailingStopPercent / 100)) return { reason: 'trailingStop', fraction: 1 };
+  }
+  const step = stepExit(c, p, pnl);
+  if (step) return step;
   if (c.maxHoldMinutes > 0 && now - p.openedAt >= c.maxHoldMinutes * 60_000) return { reason: 'maxHoldTime', fraction: 1 };
   return undefined;
 }
@@ -108,9 +135,10 @@ export function evaluateStrategy(a: {
   equitySOL: number;
   allowEntries: boolean;
   now: number;
+  gate?: StrategyGate;
 }): StrategyEvaluation {
   const { config: c, ledger, now } = a;
-  const result: StrategyEvaluation = { actions: [], dailyLossLimitReached: false, eligibleCount: 0, skipped: {} };
+  const result: StrategyEvaluation = { actions: [], dailyLossLimitReached: false, eligibleCount: 0, skipped: {}, rejected: [], paused: a.gate?.pause };
   const prices: Record<string, number> = {};
   const byAddress = new Map<string, Token>();
   for (const t of a.tokens) {
@@ -124,7 +152,8 @@ export function evaluateStrategy(a: {
   for (const p of ledger.openPositions) {
     const price = prices[p.token.address];
     if (!(price > 0)) continue;
-    const exit = exitFor(c, a.execution, p, price, now);
+    const alarm = a.gate?.alarm(p, byAddress.get(p.token.address)!);
+    const exit = alarm ? { reason: 'emergency' as const, fraction: 1, note: alarm } : exitFor(c, a.execution, p, price, now);
     if (!exit) continue;
     if (exit.reason === 'quickProfit' && c.gemEnabled && gemCount < c.gemMaxPositions) {
       const gem = assessGem(byAddress.get(p.token.address)!, now);
@@ -152,14 +181,21 @@ export function evaluateStrategy(a: {
   const held = new Set(ledger.openPositions.map((p) => p.token.address));
   const fee = Math.max(0, a.execution.feeSOL);
 
-  const candidates = [...a.tokens].sort((x, y) => y.priceChange5m - x.priceChange5m);
+  const verdicts = new Map(a.gate ? a.tokens.map((t) => [t.address, a.gate!.verdict(t)]) : []);
+  const rank = (t: Token) => verdicts.get(t.address)?.opportunity.score ?? 0;
+  const candidates = [...a.tokens].sort((x, y) => rank(y) - rank(x) || y.priceChange5m - x.priceChange5m);
   for (const t of candidates) {
-    const why = entryRejection(c, t, held, ledger, now);
+    const why = entryRejection(c, t, held, ledger, now) ?? verdicts.get(t.address)?.reject;
     if (why) {
       result.skipped[t.symbol] = why;
+      result.rejected.push({ address: t.address, reason: why });
       continue;
     }
     result.eligibleCount++;
+    if (a.gate?.pause) {
+      result.skipped[t.symbol] = 'achats en pause';
+      continue;
+    }
     if (openCount >= c.maxOpenPositions) {
       result.skipped[t.symbol] = 'max positions ouvertes';
       continue;

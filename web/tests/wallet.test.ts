@@ -147,7 +147,7 @@ describe('clients', () => {
     expect(q.priceImpactPercent).toBeCloseTo(1.23);
     expect(calls[0].url.startsWith('https://lite-api.jup.ag/swap/v1/quote?')).toBe(true);
     expect(calls[0].url).toContain('amount=100000000');
-    expect(await j.swapTransaction(q, 'ME', 1000)).toBe('AQID');
+    expect(await j.swapTransaction(q, 'ME', 1000)).toEqual({ base64: 'AQID', lastValidBlockHeight: undefined });
     const body = JSON.parse(String(calls[1].init!.body));
     expect(body.userPublicKey).toBe('ME');
     expect(body.quoteResponse.outAmount).toBe('523000000');

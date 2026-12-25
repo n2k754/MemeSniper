@@ -16,6 +16,43 @@ export const txnTotal = (t: TxnCounts) => t.buys + t.sells;
 /** Share of buys among all transactions, 0.5 when there is no activity. */
 export const buyRatio = (t: TxnCounts) => (t.buys + t.sells === 0 ? 0.5 : t.buys / (t.buys + t.sells));
 
+export type FactSource = 'jupiter' | 'rugcheck' | 'rpc' | 'simulator';
+
+/** What is known about a token's safety. undefined = not checked, never assumed good. */
+export interface SecurityFacts {
+  /** Last quick check, and last full report. */
+  checkedAt: number;
+  deepAt?: number;
+  sources: FactSource[];
+  mintAuthorityRevoked?: boolean;
+  freezeAuthorityRevoked?: boolean;
+  /** Share of the pool that nobody can withdraw (burned, locked, or still on the launch curve). */
+  lpLockedPercent?: number;
+  /** Pools and lockers excluded. */
+  topHoldersPercent?: number;
+  topHolderPercent?: number;
+  holderCount?: number;
+  devAddress?: string;
+  devPercent?: number;
+  /** Tokens created by this developer. */
+  devMints?: number;
+  devRugged?: boolean;
+  /** Wallets that look coordinated, and what they hold together. */
+  insiderWallets?: number;
+  insiderPercent?: number;
+  transferFeePercent?: number;
+  /** Rules inside the token that can block or seize a holder's tokens. An empty list = checked, none found. */
+  traps?: string[];
+  rugged?: boolean;
+  /** false: no route sells it back. */
+  sellable?: boolean;
+  traders5m?: number;
+  organicScore?: number;
+  launchpad?: string;
+  /** Seen in the creation transaction itself. */
+  bundledWallets?: number;
+}
+
 /** Minimal identity of a token, kept in the ledger so trades stay readable after the token leaves the feed. */
 export interface TokenRef {
   address: string;
@@ -47,6 +84,7 @@ export interface Token extends TokenRef {
   mintAuthorityRevoked?: boolean;
   freezeAuthorityRevoked?: boolean;
   lpBurned?: boolean;
+  security?: SecurityFacts;
 }
 
 export const tokenRef = (t: Token): TokenRef => ({ address: t.address, symbol: t.symbol, name: t.name });
@@ -61,7 +99,8 @@ export interface PricePoint {
 export type TradeSide = 'buy' | 'sell';
 export type TradingMode = 'paper' | 'live';
 export type TradeReason = 'manual' | 'strategyEntry' | 'takeProfit' | 'stopLoss' | 'maxHoldTime'
-  | 'quickProfit' | 'gemRecover' | 'gemTarget' | 'trailingStop' | 'feedLost';
+  | 'quickProfit' | 'gemRecover' | 'gemTarget' | 'trailingStop' | 'feedLost'
+  | 'takeProfitStep' | 'emergency';
 
 export const reasonTitle: Record<TradeReason, string> = {
   manual: 'Manuel',
@@ -74,6 +113,8 @@ export const reasonTitle: Record<TradeReason, string> = {
   gemTarget: 'Objectif gem',
   trailingStop: 'Stop suiveur',
   feedLost: 'Token simulé disparu',
+  takeProfitStep: 'Take profit partiel',
+  emergency: 'Sortie d’urgence',
 };
 
 export interface Trade {
@@ -129,6 +170,10 @@ export interface Position {
   signalId?: string;
   /** Set when the bot keeps a winning position as a potential big runner instead of selling it fast. */
   gem?: GemState;
+  /** Highest price seen since the purchase, for the trailing stop. */
+  peakPriceSOL?: number;
+  /** Partial take profits already done. */
+  tpSteps?: number;
 }
 
 export interface GemState {

@@ -9,6 +9,10 @@ const LIVE_POLL_MS = 5_000;
 const PINNED_POLL_MS = 1_500;
 const ERROR_BACKOFF_MS = 15_000;
 const MAX_LIVE_HISTORY = 2_000;
+/** Tokens suggested by the other detectors are followed this long, then only if they still stand out. */
+const SUGGESTED_TTL_MS = 20 * 60_000;
+const MAX_SUGGESTED = 90;
+const MAX_LIVE_TOKENS = 150;
 
 /**
  * One source of market data, two providers: the simulator (ticked every second, every token labeled
@@ -27,15 +31,19 @@ export class MarketService {
   private liveTokens = new Map<string, Token>();
   private liveHistory = new Map<string, PricePoint[]>();
   private tracked = new Set<string>();
+  private suggested = new Map<string, number>();
   private lastSolRefresh = 0;
   private lastPoll = 0;
   private lastPinnedPoll = 0;
   private pinnedBusy = false;
+  private lastPinnedOk = 0;
   private dex = new DexScreenerClient();
 
   pinned: () => Set<string> = () => new Set();
   onEvents: (e: MarketEvent[]) => void = () => {};
   onChange: () => void = () => {};
+  /** Completes a real token with what is known about it, before anyone sees it. */
+  decorate: (t: Token) => void = () => {};
 
   constructor(public source: DataSource, now = Date.now()) {
     this.simulator = new MarketSimulator(now % 2 ** 31, now);
@@ -49,6 +57,7 @@ export class MarketService {
     this.tokens = [];
     this.prices = {};
     this.lastPoll = 0;
+    this.lastUpdate = undefined;
     if (next === 'simulated') this.publishSimulated(Date.now());
     this.onChange();
   }
@@ -69,6 +78,18 @@ export class MarketService {
       this.appendHistory(t, undefined, Date.now());
       this.publishLive();
     }
+  }
+
+  /** Real tokens found by another detector: followed from the next refresh. */
+  suggest(addresses: string[], now = Date.now()) {
+    for (const a of addresses) if (isValidSolanaAddress(a)) this.suggested.set(a, Math.max(now, this.suggested.get(a) ?? 0));
+    // The most recently suggested stay.
+    if (this.suggested.size > MAX_SUGGESTED) this.suggested = new Map([...this.suggested].sort((a, b) => b[1] - a[1]).slice(0, MAX_SUGGESTED));
+  }
+
+  /** Age of the prices of the current source. */
+  feedAge(now: number) {
+    return this.lastUpdate === undefined ? 0 : Math.max(0, now - this.lastUpdate);
   }
 
   async search(query: string): Promise<Token[]> {
@@ -122,8 +143,12 @@ export class MarketService {
         this.lastSolRefresh = now;
       }
       const wanted = (await this.dex.latestSolanaTokenAddresses()).slice(0, 30);
-      for (const a of new Set([...this.tracked, ...this.pinned()])) if (!wanted.includes(a) && isValidSolanaAddress(a)) wanted.push(a);
-      const fresh = tokensFromPairs(await this.dex.pairs(wanted), this.solPriceUSD, now, this.liveTokens);
+      for (const [a, at] of this.suggested) if (now - at > SUGGESTED_TTL_MS) this.suggested.delete(a);
+      for (const a of new Set([...this.pinned(), ...this.tracked, ...this.suggested.keys()])) if (!wanted.includes(a) && isValidSolanaAddress(a)) wanted.push(a);
+      // DexScreener caches each request separately: the same token can come back with an older price here.
+      // Open positions follow their own fast refresh only, so a stale price never triggers a sale.
+      const fast = now - this.lastPinnedOk < 10_000 ? this.pinned() : new Set<string>();
+      const fresh = tokensFromPairs(await this.dex.pairs(wanted), this.solPriceUSD, now, this.liveTokens).filter((t) => !fast.has(t.address) || !this.liveTokens.has(t.address));
       if (this.source !== 'dexscreener') return; // switched while awaiting
       const firstLoad = this.liveTokens.size === 0;
       const events: MarketEvent[] = [];
@@ -131,6 +156,7 @@ export class MarketService {
         const prev = this.liveTokens.get(t.address);
         if (!prev && !firstLoad) events.push({ kind: 'newToken', token: t });
         this.appendHistory(t, prev, now);
+        this.decorate(t);
         this.liveTokens.set(t.address, t);
       }
       this.pruneLive(new Set(wanted));
@@ -158,8 +184,10 @@ export class MarketService {
       const now = Date.now();
       for (const t of tokensFromPairs(pairs, this.solPriceUSD, now, this.liveTokens)) {
         this.appendHistory(t, this.liveTokens.get(t.address), now);
+        this.decorate(t);
         this.liveTokens.set(t.address, t);
       }
+      this.lastPinnedOk = now;
       this.lastUpdate = now;
       this.publishLive();
       this.onChange();
@@ -180,10 +208,10 @@ export class MarketService {
   }
 
   private pruneLive(wanted: Set<string>) {
-    if (this.liveTokens.size <= 80) return;
+    if (this.liveTokens.size <= MAX_LIVE_TOKENS) return;
     const keep = new Set([...wanted, ...this.pinned(), ...this.tracked]);
     const removable = [...this.liveTokens.values()].filter((t) => !keep.has(t.address)).sort((a, b) => a.detectedAt - b.detectedAt);
-    for (const t of removable.slice(0, this.liveTokens.size - 80)) {
+    for (const t of removable.slice(0, this.liveTokens.size - MAX_LIVE_TOKENS)) {
       this.liveTokens.delete(t.address);
       this.liveHistory.delete(t.address);
     }

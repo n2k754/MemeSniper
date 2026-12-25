@@ -5,7 +5,10 @@ import { scannerPasses, type TokenSort } from '../../core/settings';
 import type { Token } from '../../core/types';
 import { IconFilter, IconSearch } from '../components/icons';
 import { TokenRow } from '../components/rows';
-import { Empty, NumberRow, Sheet, SourceTag } from '../components/ui';
+import { DetectionList, FeedStatus, Terminal } from '../components/Terminal';
+import { Empty, NumberRow, Segmented, Sheet, SourceTag } from '../components/ui';
+
+type View = 'terminal' | 'list' | 'history' | 'rejected';
 
 const sorts: { value: TokenSort; label: string }[] = [
   { value: 'newest', label: 'Nouveaux' },
@@ -13,15 +16,17 @@ const sorts: { value: TokenSort; label: string }[] = [
   { value: 'volume', label: 'Volume' },
   { value: 'liquidity', label: 'Liquidité' },
   { value: 'detected', label: 'Détectés' },
+  { value: 'score', label: 'Meilleur score' },
 ];
 
-function sortTokens(tokens: Token[], sort: TokenSort) {
+function sortTokens(tokens: Token[], sort: TokenSort, score: (t: Token) => number) {
   const t = [...tokens];
   switch (sort) {
     case 'newest': return t.sort((a, b) => b.createdAt - a.createdAt);
     case 'volume': return t.sort((a, b) => b.volume24hUSD - a.volume24hUSD);
     case 'liquidity': return t.sort((a, b) => b.liquidityUSD - a.liquidityUSD);
     case 'movers': return t.sort((a, b) => Math.abs(b.priceChange5m) - Math.abs(a.priceChange5m));
+    case 'score': return t.sort((a, b) => score(b) - score(a));
     case 'detected': return t.sort((a, b) => b.detectedAt - a.detectedAt);
   }
 }
@@ -34,6 +39,7 @@ export function Scanner() {
   const [remote, setRemote] = useState<Token[] | undefined>();
   const [searching, setSearching] = useState(false);
   const [filters, setFilters] = useState(false);
+  const [view, setView] = useState<View>('terminal');
   const live = s.market.source === 'dexscreener';
 
   // Live search goes to DexScreener after a short pause; simulated search is local.
@@ -67,7 +73,7 @@ export function Scanner() {
     const q = query.trim().toLowerCase();
     list = s.market.tokens.filter((t) => scannerPasses(sc, t, now));
     if (q) list = list.filter((t) => t.name.toLowerCase().includes(q) || t.symbol.toLowerCase().includes(q) || t.address.toLowerCase().startsWith(q));
-    list = sortTokens(list, sort);
+    list = sortTokens(list, sort, (t) => s.verdict(t).opportunity.score);
   }
 
   return (
@@ -81,6 +87,10 @@ export function Scanner() {
           </button>
         </div>
       </div>
+      <FeedStatus now={now} />
+      <Segmented value={view} onChange={setView} options={[
+        { value: 'terminal', label: 'Terminal' }, { value: 'list', label: 'Liste' }, { value: 'history', label: 'Détectés' }, { value: 'rejected', label: 'Rejetés' }]} />
+      {(view === 'history' || view === 'rejected') ? <DetectionList now={now} list={s.detections.all.filter((d) => view === 'history' || d.status === 'rejected').slice(0, 150)} /> : <>
       <div className="search">
         <IconSearch />
         <input placeholder={live ? 'Rechercher sur DexScreener (nom, symbole, adresse)' : 'Rechercher un token'} value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -95,13 +105,14 @@ export function Scanner() {
         <span>{remote ? `${list.length} résultats DexScreener` : `${list.length} tokens${filtersActive ? ' (filtrés)' : ''}`}</span>
         <span>{searching || s.market.isLoading ? <span className="spinner" /> : live ? 'actualisé toutes les 5 s' : 'marché simulé, 1 tick/s'}</span>
       </div>
-      <div className="card tight list token-grid">
+      {view === 'terminal' && !remote ? <Terminal tokens={list.slice(0, 80)} held={held} now={now} /> : <div className="card tight list token-grid">
         {list.length === 0 ? (
           <Empty title={live && s.market.tokens.length === 0 && !s.market.lastError ? 'Chargement des données live…' : 'Aucun token'} sub={filtersActive ? 'Assouplissez les filtres.' : undefined} />
         ) : (
           list.slice(0, 120).map((t) => <TokenRow key={t.address} token={t} now={now} held={held.has(t.address)} gem={isGem(t)} onClick={() => (remote ? s.openSearchResult(t) : s.openToken(t.address))} />)
         )}
-      </div>
+      </div>}
+      </>}
 
       {filters && (
         <Sheet title="Filtres du scanner" onClose={() => setFilters(false)}>

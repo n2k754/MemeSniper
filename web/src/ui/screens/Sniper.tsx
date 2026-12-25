@@ -6,6 +6,7 @@ import { fmtDuration, fmtSol, fmtTime } from '../../core/format';
 import { presets, type StrategyConfig } from '../../core/settings';
 import type { TradingMode } from '../../core/types';
 import { IconLock, IconUnlock } from '../components/icons';
+import { EmergencyButton } from '../components/Emergency';
 import { PositionRow } from '../components/rows';
 import { Empty, NumberRow, SectionTitle, Segmented, Stat, ToggleRow } from '../components/ui';
 import { UnlockSheet } from './WalletSheets';
@@ -19,6 +20,11 @@ export function Sniper() {
   const selected: TradingMode = running ? s.bot.mode : liveAvailable ? mode : 'paper';
   const [unlock, setUnlock] = useState(false);
   const c = s.settings.strategy;
+  const unwatched = s.bot.running && s.bot.mode === 'live' ? 0 : s.live.ledger.openPositions.length;
+  const sec = s.settings.security;
+  const g = s.settings.guard;
+  const setSec = (fn: (c: typeof sec) => void) => s.updateSettings((x) => fn(x.security));
+  const setGuard = (fn: (c: typeof g) => void) => s.updateSettings((x) => fn(x.guard));
   const set = (fn: (c: StrategyConfig) => void) => s.updateSettings((x) => fn(x.strategy));
   const blocker = s.botStartBlocker(selected);
   const ev = s.bot.lastEval;
@@ -50,7 +56,13 @@ export function Sniper() {
         {!running && live && <span style={{ fontSize: 11, letterSpacing: '0.1em' }}>ARGENT RÉEL</span>}
       </button>
 
-      {!running && blocker && !(live && blocker.startsWith('Déverrouillez')) && <div className="banner amber">{blocker}</div>}
+      <EmergencyButton />
+      {s.pause && !s.halt && <div className="banner amber">Achats en pause : {s.pause}. Les ventes continuent.</div>}
+      {unwatched > 0 && <div className="banner amber">{unwatched} position{unwatched > 1 ? 's réelles' : ' réelle'} sans surveillance : le bot ne tourne pas en réel, il n'y aura ni stop-loss ni sortie d'urgence.</div>}
+      {live && s.live.pending.map((o) => (
+        <div key={o.signature} className="banner amber">{o.side === 'buy' ? 'Achat' : 'Vente'} {o.token.symbol} envoyé, en attente de la blockchain. Rien d'autre n'est tenté sur ce token.</div>
+      ))}
+      {!running && blocker && !s.halt && !(live && blocker.startsWith('Déverrouillez')) && <div className="banner amber">{blocker}</div>}
       {live && (
         <div className="card live row between">
           <div className="small">
@@ -76,6 +88,17 @@ export function Sniper() {
             {p === 'conservative' ? 'Prudent' : p === 'default' ? 'Équilibré' : 'Degen'}
           </button>
         ))}
+      </div>
+
+      <SectionTitle title="Sécurité avant achat" />
+      <div className="card tight list">
+        <ToggleRow label="Analyser chaque token" hint="Un signe critique rejette toujours le token. Obligatoire en réel" on={sec.enabled} onChange={(v) => setSec((x) => { x.enabled = v; })} />
+        {sec.enabled && <>
+          <NumberRow label="Risque maximum" hint="0 à 100. Au-dessus, le token est rejeté" integer max={80} unit="" value={sec.maxRiskScore} onChange={(v) => setSec((x) => { x.maxRiskScore = v; })} />
+          <NumberRow label="Opportunité minimum" hint="0 à 100. Plus haut = moins de trades" integer max={100} unit="" value={sec.minOpportunityScore} onChange={(v) => setSec((x) => { x.minOpportunityScore = v; })} />
+          <ToggleRow label="Exiger toutes les vérifications" hint="Attend le rapport complet avant d'acheter" on={sec.requireFullCheck} onChange={(v) => setSec((x) => { x.requireFullCheck = v; })} />
+          <NumberRow label="Perte max à la revente" hint="Réel : revente simulée juste avant l'achat" unit="%" min={1} max={50} value={sec.maxRoundTripLossPercent} onChange={(v) => setSec((x) => { x.maxRoundTripLossPercent = v; })} />
+        </>}
       </div>
 
       <SectionTitle title="Taille & exposition" />
@@ -116,10 +139,31 @@ export function Sniper() {
       <SectionTitle title="Sorties classiques" />
       <div className="card tight list">
         <div className="tiny muted" style={{ padding: '10px var(--pad)' }}>{c.quickSell ? 'Pour vos positions manuelles uniquement.' : 'Pour toutes les positions, sauf les gems.'}</div>
-        <NumberRow label="Take profit" hint="0 = désactivé" unit="%" value={c.takeProfitPercent} onChange={(v) => set((x) => { x.takeProfitPercent = v; })} />
+        <NumberRow label="Palier 1" hint="0 = désactivé" unit="%" value={c.tp1Percent} onChange={(v) => set((x) => { x.tp1Percent = v; })} />
+        {c.tp1Percent > 0 && <NumberRow label="Vendre au palier 1" hint="Part de la quantité achetée" unit="%" max={100} value={c.tp1SellPercent} onChange={(v) => set((x) => { x.tp1SellPercent = v; })} />}
+        <NumberRow label="Palier 2" hint="0 = désactivé" unit="%" value={c.tp2Percent} onChange={(v) => set((x) => { x.tp2Percent = v; })} />
+        {c.tp2Percent > 0 && <NumberRow label="Vendre au palier 2" hint="Part de la quantité achetée" unit="%" max={100} value={c.tp2SellPercent} onChange={(v) => set((x) => { x.tp2SellPercent = v; })} />}
+        <NumberRow label="Take profit final" hint="Vend tout. 0 = désactivé" unit="%" value={c.takeProfitPercent} onChange={(v) => set((x) => { x.takeProfitPercent = v; })} />
         <NumberRow label="Stop loss" hint="0 = désactivé" unit="%" max={100} value={c.stopLossPercent} onChange={(v) => set((x) => { x.stopLossPercent = v; })} />
+        <NumberRow label="Stop suiveur" hint="Baisse depuis le plus haut. 0 = désactivé" unit="%" max={95} value={c.trailingStopPercent} onChange={(v) => set((x) => { x.trailingStopPercent = v; })} />
+        {c.trailingStopPercent > 0 && <NumberRow label="Activer le stop suiveur à" hint="Bénéfice à atteindre d'abord" unit="%" value={c.trailingStartPercent} onChange={(v) => set((x) => { x.trailingStartPercent = v; })} />}
         <NumberRow label="Durée de détention max" hint="0 = désactivé" unit="min" value={c.maxHoldMinutes} onChange={(v) => set((x) => { x.maxHoldMinutes = v; })} />
         <NumberRow label="Perte journalière max" hint="Bloque les nouvelles entrées pour la journée" unit="SOL" value={c.maxDailyLossSOL} onChange={(v) => set((x) => { x.maxDailyLossSOL = v; })} />
+      </div>
+
+      <SectionTitle title="Sorties d'urgence" />
+      <div className="card tight list">
+        <ToggleRow label="Surveiller les positions" hint="Vend tout au premier signal grave, gems comprises" on={g.emergencyExit} onChange={(v) => setGuard((x) => { x.emergencyExit = v; })} />
+        {g.emergencyExit && <>
+          <NumberRow label="Liquidité retirée" hint="En 5 min. 0 = désactivé" unit="%" max={100} value={g.liquidityDropPercent} onChange={(v) => setGuard((x) => { x.liquidityDropPercent = v; })} />
+          <NumberRow label="Développeur qui vend" hint="Part de ses propres tokens. 0 = désactivé" unit="%" max={100} value={g.devSellPercent} onChange={(v) => setGuard((x) => { x.devSellPercent = v; })} />
+          <NumberRow label="Vente géante" hint="Part du pool, en une fois. 0 = désactivé" unit="%" max={100} value={g.largeSellPercent} onChange={(v) => setGuard((x) => { x.largeSellPercent = v; })} />
+          <NumberRow label="Pression vendeuse" hint="Part de ventes sur 5 min. 0 = désactivé" unit="%" max={100} value={g.sellPressurePercent} onChange={(v) => setGuard((x) => { x.sellPressurePercent = v; })} />
+          <NumberRow label="Chute du volume" hint="Depuis son plus haut. 0 = désactivé" unit="%" max={100} value={g.volumeDropPercent} onChange={(v) => setGuard((x) => { x.volumeDropPercent = v; })} />
+        </>}
+        <NumberRow label="Marché anormal" hint="Pause si cette part des tokens s'effondre" unit="%" max={100} value={g.marketCrashPercent} onChange={(v) => setGuard((x) => { x.marketCrashPercent = v; })} />
+        <NumberRow label="Pertes de suite avant pause" hint="0 = désactivé" integer max={50} unit="" value={g.maxLosingStreak} onChange={(v) => setGuard((x) => { x.maxLosingStreak = v; })} />
+        {g.maxLosingStreak > 0 && <NumberRow label="Durée de la pause" unit="min" min={1} max={1440} value={g.pauseMinutes} onChange={(v) => setGuard((x) => { x.pauseMinutes = v; })} />}
       </div>
 
       <SectionTitle title="Filtres d'entrée" />
@@ -142,13 +186,13 @@ export function Sniper() {
             open.map((p) => <PositionRow key={p.id} p={p} price={s.priceOf(p)} now={now} onClick={() => s.openToken(p.token.address)} />)}
         </div>
       </div>
-      <SectionTitle title="Journal d'activité" right={s.bot.log.length > 0 ? <button className="link" onClick={() => { s.bot.log = []; s.emit(); }}>Effacer</button> : undefined} />
+      <SectionTitle title="Journal d'activité" right={s.bot.log.length > 0 ? <button className="link" onClick={() => s.clearLog()}>Effacer</button> : undefined} />
       <div className="card tight list">
         {s.bot.log.length === 0 ? <Empty title="Aucune activité" sub="Démarrez le bot pour voir ses décisions ici." /> :
           s.bot.log.slice(0, 60).map((l) => (
             <div key={l.id} className="log-row">
               <span className="t">{fmtTime(l.at)}</span>
-              <span className={l.kind === 'entry' ? 'up' : l.kind === 'exit' ? 'flat' : l.kind === 'error' ? 'down' : l.kind === 'blocked' ? '' : 'muted'} style={l.kind === 'blocked' ? { color: 'var(--amber)' } : l.kind === 'gem' ? { color: 'var(--purple)' } : undefined}>{l.text}</span>
+              <span className={l.kind === 'entry' ? 'up' : l.kind === 'exit' ? 'flat' : l.kind === 'error' || l.kind === 'emergency' ? 'down' : l.kind === 'blocked' ? '' : 'muted'} style={l.kind === 'blocked' ? { color: 'var(--amber)' } : l.kind === 'gem' ? { color: 'var(--purple)' } : undefined}>{l.text}</span>
             </div>
           ))}
       </div>

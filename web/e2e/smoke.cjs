@@ -28,13 +28,13 @@ const TEST_KEY = '[' + Array.from({ length: 32 }, (_, i) => i + 1).join(',') + '
   step('dashboard');
 
   await page.getByRole('button', { name: 'SCANNER' }).click();
-  await page.waitForSelector('.token-row');
-  const rows = await page.locator('.token-row').count();
+  await page.waitForSelector('.term-row:not(.term-head)');
+  const rows = await page.locator('.term-row:not(.term-head)').count();
   if (rows < 5) throw new Error('scanner rows ' + rows);
   await shot('2-scanner');
   step(`scanner (${rows} tokens)`);
 
-  await page.locator('.token-row').first().click();
+  await page.locator('.term-row:not(.term-head)').first().click();
   await page.waitForSelector('.sheet .chart');
   await page.waitForTimeout(500);
   await shot('3-token');

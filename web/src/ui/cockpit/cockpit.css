@@ -33,6 +33,8 @@
 .ck-switch button { height: 34px; padding: 0 11px; color: var(--dim); }
 .ck-switch .on { background: #eeeef2; color: #050507; font-weight: 700; }
 .ck-switch .on.real { background: var(--red); color: #fff; }
+.ck-sos { height: 36px; padding: 0 10px; border: 1px solid var(--red); color: var(--red); font-size: 12px; font-weight: 600; }
+.ck-sos.on { background: var(--red); color: #fff; }
 .ck-bell { position: relative; width: 36px; height: 36px; display: grid; place-items: center; border: 1px solid var(--line); }
 .ck-bell i { position: absolute; top: -5px; right: -5px; padding: 1px 4px; background: var(--red); color: #fff; font-size: 9px; font-style: normal; }
 
@@ -192,13 +194,14 @@ html[data-focus='true'] .ck-stage { height: 100%; }
   .ck-brand { order: 1; }
   .ck-flag { order: 1; }
   .ck-bell { order: 1; margin-left: auto; }
+  .ck-sos { order: 6; margin-left: auto; height: 36px; }
   .ck-top::before { order: 2; }
   .ck-kpi { order: 3; }
   .ck-run { order: 3; margin-left: auto; height: 40px; }
   .ck-top::after { order: 4; }
   .ck-kpi.minor { order: 5; flex-direction: row; gap: 6px; align-items: baseline; }
   .ck-kpi.minor b { font-size: 11px; }
-  .ck-flag.soft { order: 6; margin-left: auto; padding: 2px 6px; }
+  .ck-flag.soft { order: 5; padding: 2px 6px; }
   .ck-switch { order: 7; flex: 1 0 100%; }
   .ck-switch button { flex: 1; }
   .ck-shapes, .ck-actions, .ck-tools { gap: 4px; left: 0; right: 0; padding: 0 10px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
